@@ -59,6 +59,9 @@ CATEGORIES = [
     ("System", "System"),
 ]
 
+# Keys that belong to one prefix, never taken from the defaults
+PER_PREFIX = {"LAUNCHER_EXE", "LAUNCHER_TITLE", "LAUNCHER_CATEGORY"}
+
 # Keys with a field of their own in the settings window, not shown as custom variables
 MANAGED = {"LAUNCHER_EXE", "LAUNCHER_TITLE", "PROTONPATH", "LAUNCHER_CATEGORY"} | {k[0] for k in KNOWN}
 
@@ -105,6 +108,10 @@ def load_conf(*files):
     for path in files:
         env.update(read_conf(path))
     return env
+
+
+def defaults():
+    return load_conf(SYSTEM_CONF, USER_CONF)
 
 
 def default(key):
@@ -155,9 +162,9 @@ class Prefix:
     def get(self, key):
         return getv(key, self.config)
 
-    # A prefix has all its settings in its own config: the defaults are only what a new one starts with
+    # A prefix's config has only what differs from the defaults, so a setting is the default unless set there
     def setting(self, key):
-        return self.get(key)
+        return getv(key, SYSTEM_CONF, USER_CONF, self.config)
 
     @property
     def exe(self):
@@ -169,7 +176,11 @@ class Prefix:
 
     @property
     def category(self):
-        return self.get("LAUNCHER_CATEGORY") or "Game"
+        return self.get("LAUNCHER_CATEGORY") or default_category()
+
+    def changed_settings(self):
+        """The keys the prefix sets for itself, besides its program, name and category."""
+        return [k for k, _ in read_conf(self.config) if k not in PER_PREFIX]
 
     def set_keys(self, changes):
         """Set (value) or remove (None) keys of the config, keeping the other lines as they are."""
@@ -550,7 +561,8 @@ def apply_title(prefix, title):
 
 
 def apply_proton(prefix, version):
-    prefix.set_keys({"PROTONPATH": version})
+    # Only a version other than the default is saved, so the prefix follows the default otherwise
+    prefix.set_keys({"PROTONPATH": version if version != default("PROTONPATH") else None})
 
 
 def apply_category(prefix, category):
@@ -561,8 +573,11 @@ def apply_options(prefix, selected, custom):
     """The settings window's checkboxes (keys ticked) and custom variables (text)."""
     keep = {k: v for k, v in read_conf(prefix.config) if k in MANAGED - {k[0] for k in KNOWN}}
     lines = [f"{k}={v}" for k, v in keep.items()]
-    # A ticked option is saved, an unticked one left out, since nothing else is read
-    lines += [f"{key}={on}" for key, on, _, _, _ in KNOWN if key in selected]
+    # Only an option that differs from the defaults is saved: on, or off when the defaults turn it on
+    base = defaults()
+    for key, on, off, _, _ in KNOWN:
+        if (key in selected) != (base.get(key) == on):
+            lines.append(f"{key}={on if key in selected else off}")
     lines += [line for line in custom.splitlines() if line.strip()]
     write_lines(prefix.config, lines)
 
@@ -573,15 +588,15 @@ def apply_options(prefix, selected, custom):
 
 # Each prefix has a small shell script, launch, that starts a program in it with Proton. The start
 # menu entries run it directly, so starting a program involves neither Python nor this one. It
-# reads the prefix's config every time, so changed settings apply at once. It finds its own folder,
-# so it keeps working when the prefix is renamed.
+# reads the defaults and the prefix's config every time, so changed settings and defaults apply at
+# once. It finds its own folder, so it keeps working when the prefix is renamed.
 LAUNCH_SCRIPT = r"""#!/bin/sh
 # Starts a program in this prefix with Proton. Written by ezproton-launcher, which overwrites changes.
 # Usage: launch [program.exe [arguments]]. Without a program: the prefix's main one (LAUNCHER_EXE),
 # with LAUNCHER_ARGS.
 dir=$(cd "$(dirname "$0")" && pwd)
 
-# KEY=value lines
+# KEY=value lines, later files winning: the defaults, then what this prefix changed
 load() {
   [ -f "$1" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
@@ -590,6 +605,8 @@ load() {
     esac
   done <"$1"
 }
+load @SYSTEM_CONF@
+load "${XDG_CONFIG_HOME:-$HOME/.config}/@APP@/config"
 load "$dir/config"
 
 if [ $# -gt 0 ]; then
@@ -642,24 +659,23 @@ def launch_script(prefix):
     return prefix.dir / "launch"
 
 
-def seed_defaults(prefix):
-    """Add the defaults the prefix's config does not set yet to it."""
-    try:
-        lines = prefix.config.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        lines = []
-    have = {k for k, _ in read_conf(prefix.config)}
-    add = [f"{k}={v}" for k, v in load_conf(SYSTEM_CONF, USER_CONF).items()
-           if k not in have and k not in ("LAUNCHER_EXE", "LAUNCHER_TITLE")]
-    if add:
-        write_lines(prefix.config, lines + add)
+def keep_changes_only(prefix):
+    """Leave only what differs from the defaults in a config that had every setting in it (from when
+    the defaults were copied into each prefix). What it left unset but the defaults set is written as
+    off, so the prefix runs as before."""
+    base = {k: v for k, v in defaults().items() if k not in PER_PREFIX}
+    own = dict(read_conf(prefix.config))
+    off = {key: o for key, _, o, _, _ in KNOWN}
+    changes = {k: None for k, v in own.items() if base.get(k) == v}
+    changes.update({k: off.get(k, "") for k in base if k not in own and off.get(k, "") != base[k]})
+    if changes:
+        prefix.set_keys(changes)
 
 
 def write_launch_script(prefix):
-    """Write the prefix's launch script, or bring it up to date. A new prefix gets the defaults in its
-    config here, and so does one whose script still read them itself (from before every setting was in
-    the prefix's config), so it runs as it did."""
-    text = LAUNCH_SCRIPT.replace("@APP@", APP)
+    """Write the prefix's launch script, or bring it up to date. A prefix whose script read only its own
+    config (from when every setting was copied into it) keeps only what differs from the defaults."""
+    text = LAUNCH_SCRIPT.replace("@SYSTEM_CONF@", str(SYSTEM_CONF)).replace("@APP@", APP)
     path = launch_script(prefix)
     try:
         old = path.read_text(encoding="utf-8")
@@ -668,8 +684,8 @@ def write_launch_script(prefix):
     if old == text:
         return path
     prefix.dir.mkdir(parents=True, exist_ok=True)
-    if old is None or f"load {SYSTEM_CONF}" in old:
-        seed_defaults(prefix)
+    if old is not None and f"load {SYSTEM_CONF}" not in old:
+        keep_changes_only(prefix)
     tmp = path.with_name("launch.new")
     tmp.write_text(text, encoding="utf-8")
     tmp.chmod(0o755)
@@ -1192,12 +1208,13 @@ class QtUI(TermUI):
         dlg.exec()
 
     def settings(self, prefix):
-        """All the settings of a prefix in one window. Returns the prefix after Save (renamed if its name
-        was changed at the top), None after Cancel or Remove. Shortcuts opens its own window
+        """All the settings of a prefix in one window. Save saves them and keeps the window open, OK saves
+        them and closes it. Returns the prefix after OK (renamed if its name was changed at the top), None
+        after Cancel or Remove. Shortcuts opens its own window
         and leave this one open."""
         QtCore, QtGui, QtWidgets = qt()
         dlg, layout = self.dialog(f"{APP}: {prefix.name}", 640)
-        # The prefix's name as the title, renamed by double-clicking it, with Reset to defaults and
+        # The prefix's name as the title, renamed by double-clicking it, with Use defaults and
         # Shortcuts on the right
         class NameEdit(QtWidgets.QLineEdit):
             """Looks like a bold label until double-clicked. Enter keeps the new name, for Save to rename
@@ -1257,10 +1274,10 @@ class QtUI(TermUI):
         top = QtWidgets.QHBoxLayout()
         title = NameEdit(prefix.name)
         top.addWidget(title, 1)
-        # Reset to defaults and Shortcuts on the right, connected further down
-        reset_button = QtWidgets.QPushButton("Reset to defaults")
-        reset_button.setToolTip("Set the options, Proton version and custom variables to the defaults. "
-                                "Nothing changes until Save")
+        # Use defaults and Shortcuts on the right, connected further down
+        reset_button = QtWidgets.QPushButton("Use defaults")
+        reset_button.setToolTip("Use the defaults for the options, Proton version and custom variables, "
+                                "so they follow the defaults when those change. Nothing changes until Save")
         shortcuts_button = QtWidgets.QPushButton("Shortcuts")
         shortcuts_button.setToolTip("Which shortcuts of the prefix are in the start menu, their names and programs, "
                                     "and Add to put another program in")
@@ -1270,35 +1287,68 @@ class QtUI(TermUI):
         layout.addLayout(top)
         # Proton version first, then the checkboxes, then the custom variables. Each start menu entry has
         # its own category, in Shortcuts.
+        # What differs from the defaults, on or off, is saved for this prefix and shown in bold; the rest
+        # follows the defaults. Right-click one for Use the default.
+        base = defaults()
+
+        def mark(widget, changed, tip, was):
+            font = widget.font()
+            font.setBold(changed)
+            widget.setFont(font)
+            widget.setToolTip(f"{tip}\n\nChanged for this prefix, the default is {was}. Right-click: Use the default"
+                              if changed else f"{tip}\n\nThe default, follows it when the defaults change")
+
+        def use_default(widget, fn):
+            action = QtGui.QAction("Use the default", widget)
+            action.triggered.connect(fn)
+            widget.setContextMenuPolicy(QtCore.Qt.ActionsContextMenu)
+            widget.addAction(action)
+
         grid = QtWidgets.QGridLayout()
         boxes = {}
         for i, (key, on, _, label, tip) in enumerate(KNOWN):
             box = QtWidgets.QCheckBox(label)
-            box.setToolTip(tip)
             box.setChecked(prefix.setting(key) == on)
+            standard = base.get(key) == on
+            box.toggled.connect(lambda checked, box=box, tip=tip, standard=standard:
+                                mark(box, checked != standard, tip, "on" if standard else "off"))
+            use_default(box, lambda _=False, box=box, standard=standard: box.setChecked(standard))
+            mark(box, box.isChecked() != standard, tip, "on" if standard else "off")
             grid.addWidget(box, i // 2, i % 2)
             boxes[key] = box
         line = QtWidgets.QHBoxLayout()
         layout.addLayout(line)
 
-        def field(label, widget, tip, stretch):
-            widget.setToolTip(tip)
-            lab = QtWidgets.QLabel(label)
-            lab.setToolTip(tip)
-            line.addWidget(lab)
-            line.addWidget(widget, stretch)
-
         versions = proton_versions()
         current = prefix.setting("PROTONPATH")
-        if current and current not in versions:
-            versions.append(current)
+        standard_version = base.get("PROTONPATH", "")
+        for version in (current, standard_version):
+            if version and version not in versions:
+                versions.append(version)
         proton = QtWidgets.QComboBox()
         proton.addItems(versions)
         if current:
             proton.setCurrentText(current)
-        field("Proton version", proton, "The Proton the programs in this prefix run with, from compatibilitytools.d", 2)
+        shown_version = proton.currentText()
+        proton_tip = "The Proton the programs in this prefix run with, from compatibilitytools.d"
+        proton_label = QtWidgets.QLabel("Proton version")
+        line.addWidget(proton_label)
+        line.addWidget(proton, 2)
+
+        def mark_proton(_=None):
+            # Without a default version, the one first shown counts as unchanged
+            changed = proton.currentText() != (standard_version or shown_version)
+            for widget in (proton_label, proton):
+                mark(widget, changed, proton_tip, standard_version or "unset")
+
+        proton.currentTextChanged.connect(mark_proton)
+        if standard_version:
+            for widget in (proton_label, proton):
+                use_default(widget, lambda _=False: proton.setCurrentText(standard_version))
+        mark_proton()
         layout.addLayout(grid)
-        tip = "Any Proton or Wine environment variable, such as WINEDLLOVERRIDES=dinput8=n,b"
+        tip = ("Any Proton or Wine environment variable, such as WINEDLLOVERRIDES=dinput8=n,b. "
+               "These are for this prefix, on top of the defaults; KEY= with nothing after it clears one")
         lab = QtWidgets.QLabel("Custom variables, KEY=value one per line")
         lab.setToolTip(tip)
         layout.addWidget(lab)
@@ -1306,6 +1356,13 @@ class QtUI(TermUI):
         custom.setToolTip(tip)
         custom.setPlainText("\n".join(f"{k}={v}" for k, v in read_conf(prefix.config) if k not in MANAGED))
         layout.addWidget(custom)
+        inherited = [f"{k}={v}" for k, v in base.items() if k not in MANAGED]
+        if inherited:
+            lab = QtWidgets.QLabel("From the defaults: " + "  ".join(inherited))
+            lab.setWordWrap(True)
+            lab.setEnabled(False)
+            lab.setToolTip("Custom variables every prefix gets. Set one above to change it here")
+            layout.addWidget(lab)
 
         def guarded(fn):
             def run():
@@ -1352,68 +1409,76 @@ class QtUI(TermUI):
             made["Stop"].setEnabled(prefix.running())
 
         def reset():
-            # Shown here only, saved with Save
-            defaults = load_conf(SYSTEM_CONF, USER_CONF)
+            # Shown here only, saved with Save, which then leaves these out of the prefix's config
             for key, on, _, _, _ in KNOWN:
-                boxes[key].setChecked(defaults.get(key) == on)
-            version = defaults.get("PROTONPATH")
-            if version:
-                if proton.findText(version) < 0:
-                    proton.addItem(version)
-                proton.setCurrentText(version)
-            custom.setPlainText("\n".join(f"{k}={v}" for k, v in defaults.items() if k not in MANAGED))
+                boxes[key].setChecked(base.get(key) == on)
+            if standard_version:
+                proton.setCurrentText(standard_version)
+            custom.setPlainText("")
 
         reset_button.clicked.connect(reset)
 
-        def save():
-            # A new name is checked before the window closes, so a problem leaves everything open
+        def apply():
+            """Save what the window shows. A new name that cannot be used saves nothing and returns False."""
+            nonlocal prefix
             new = title.value
             if new != prefix.name:
                 if Prefix(new).dir.exists():
                     self.error(f"already exists: {new}")
-                    return
+                    return False
                 if prefix.running():
                     self.error(f"{prefix.name} is running. Stop it first, or keep its name.")
-                    return
-            dlg.done(1)
+                    return False
+            selected = {key for key, box in boxes.items() if box.isChecked()}
+            apply_options(prefix, selected, custom.toPlainText())
+            # Without a default version, the one first shown is only saved when it was set already
+            if proton.currentText() and (standard_version or current or proton.currentText() != shown_version):
+                apply_proton(prefix, proton.currentText())
+            if new != prefix.name:
+                prefix = cmd_rename(self, prefix.name, new) or prefix
+                dlg.setWindowTitle(f"{APP}: {prefix.name}")
+            write_desktop(prefix)
+            return True
+
+        def ok():
+            if apply():
+                dlg.done(1)
 
         made = self.buttons(dlg, layout, [
             ("Cancel", None, 0),
             ("Stop", "Close everything that runs in this prefix", stop),
             ("Remove", "Delete the prefix, with what is installed and saved in it, and its start menu entries", remove),
-            ("Save", None, save),
+            ("Save", "Save the settings and keep the window open", apply),
+            ("OK", "Save the settings and close the window", ok),
         ], left=3)
         # Only something that runs can be stopped
         made["Stop"].setEnabled(prefix.running())
-        made["Save"].setDefault(True)
-        if not dlg.exec():
-            return None
-        selected = {key for key, box in boxes.items() if box.isChecked()}
-        apply_options(prefix, selected, custom.toPlainText())
-        if proton.currentText():
-            apply_proton(prefix, proton.currentText())
-        if title.value != prefix.name:
-            prefix = cmd_rename(self, prefix.name, title.value) or prefix
-        return prefix
+        made["OK"].setDefault(True)
+        return prefix if dlg.exec() else None
 
     def manager(self):
         """One window with the prefixes. Add makes a new one. A double-click (or Enter) opens a
-        prefix's settings, where everything else is; its right-click menu has Settings, Rename,
-        Stop and Remove."""
+        prefix's settings, where everything else is; its right-click menu has Settings, Use
+        defaults, Rename, Stop and Remove. The Settings column says custom for a prefix with settings of its
+        own."""
         QtCore, QtGui, QtWidgets = qt()
         dlg, layout = self.dialog(APP, 680)
         dlg.resize(680, 480)
         dlg.setWindowFlags(dlg.windowFlags() | QtCore.Qt.WindowMinMaxButtonsHint)
         layout.addWidget(QtWidgets.QLabel("Double-click a prefix for its settings, right-click it for more."))
-        table = QtWidgets.QTableWidget(0, 2)
-        table.setHorizontalHeaderLabels(["Prefix", "Status"])
+        table = QtWidgets.QTableWidget(0, 3)
+        table.setHorizontalHeaderLabels(["Prefix", "Settings", "Status"])
         table.verticalHeader().hide()
         table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         layout.addWidget(table)
+
+        def settings_text(name):
+            return "custom" if Prefix(name).changed_settings() else ""
 
         def fill():
             chosen = selected(quiet=True)
@@ -1422,12 +1487,13 @@ class QtUI(TermUI):
             table.setRowCount(len(names))
             for r, name in enumerate(names):
                 table.setItem(r, 0, QtWidgets.QTableWidgetItem(name))
-                table.setItem(r, 1, QtWidgets.QTableWidgetItem("running" if name in running else ""))
+                table.setItem(r, 1, QtWidgets.QTableWidgetItem(settings_text(name)))
+                table.setItem(r, 2, QtWidgets.QTableWidgetItem("running" if name in running else ""))
                 if name == chosen:
                     table.selectRow(r)
 
         def update_status():
-            """Every few seconds: only the Status column, so the chosen row stays. A prefix added or
+            """Every few seconds: only the Settings and Status columns, so the chosen row stays. A prefix added or
             removed elsewhere fills the whole list again."""
             names = [table.item(r, 0).text() for r in range(table.rowCount()) if table.item(r, 0)]
             if names != prefix_names():
@@ -1435,9 +1501,9 @@ class QtUI(TermUI):
                 return
             running = running_names()
             for r, name in enumerate(names):
-                status = "running" if name in running else ""
-                if table.item(r, 1).text() != status:
-                    table.item(r, 1).setText(status)
+                for column, text in ((1, settings_text(name)), (2, "running" if name in running else "")):
+                    if table.item(r, column).text() != text:
+                        table.item(r, column).setText(text)
 
         timer = QtCore.QTimer(dlg)
         timer.timeout.connect(update_status)
@@ -1506,6 +1572,7 @@ class QtUI(TermUI):
         table.itemDelegate().closeEditor.connect(lambda *_: QtCore.QTimer.singleShot(0, lambda: editing.update(old=None)))
         stop_it = act(stop)
         remove_it = act(lambda n: cmd_remove(self, n))
+        reset_it = act(lambda n: cmd_reset(self, n))
         table.itemDoubleClicked.connect(lambda _: settings())
 
         add = act(lambda: cmd_add(self), needs_name=False)
@@ -1522,6 +1589,9 @@ class QtUI(TermUI):
             table.selectRow(item.row())
             menu = QtWidgets.QMenu(table)
             menu.addAction("Settings", settings)
+            # Only a prefix with settings of its own has something to reset
+            reset_action = menu.addAction("Use defaults", reset_it)
+            reset_action.setEnabled(bool(Prefix(table.item(item.row(), 0).text()).changed_settings()))
             menu.addAction("Rename", rename)
             menu.addAction("Stop", stop_it)
             menu.addSeparator()
@@ -1741,10 +1811,7 @@ def cmd_settings(ui, name=None):
     prefix = pick(ui, name)
     if not ui.gui:
         raise Abort(f"settings needs a graphical session. Edit {prefix.config} instead.")
-    saved = ui.settings(prefix)
-    if saved:
-        write_desktop(saved)
-        ui.info(f"Saved the settings for {saved.name}.")
+    ui.settings(prefix)
 
 
 def cmd_shortcuts(ui, name=None, extra=(), added=()):
@@ -1841,6 +1908,17 @@ def cmd_remove(ui, name=None):
     shutil.rmtree(prefix.dir)
     remove_desktop(prefix.name)
     refresh_menu()
+
+
+def cmd_reset(ui, name=None):
+    """Put every setting of a prefix back to the defaults: the options, Proton version and custom variables."""
+    prefix = pick(ui, name)
+    keys = prefix.changed_settings()
+    if not keys:
+        return
+    if not ui.ask_yesno(f"Use the defaults for {prefix.name}? Its own settings are removed: {', '.join(dict.fromkeys(keys))}"):
+        raise Cancelled()
+    prefix.set_keys(dict.fromkeys(keys))
 
 
 def cmd_rename(ui, name=None, new=None):
@@ -2097,6 +2175,7 @@ USAGE = f"""Usage: {APP} <command>
                             give one start menu entry a new name: the main one, or exe's
   remove [prefix]           delete a prefix and its start menu entries
   rename [prefix] [new]     give a prefix folder a new name, the start menu names stay
+  reset [prefix]            put a prefix's settings back to the defaults
   list                      list the prefixes, marking the ones that are running
   running                   list the prefixes that are running
   stop [prefix]             close everything that runs in a prefix
@@ -2108,8 +2187,8 @@ USAGE = f"""Usage: {APP} <command>
 
 Without a prefix name, the commands that take one ask which.
 
-Defaults for new prefixes: {SYSTEM_CONF} and {USER_CONF} (KEY=value lines, the latter winning).
-A prefix has all its settings in its own config; changing the defaults leaves existing ones as they are.
+Defaults: {SYSTEM_CONF} and {USER_CONF} (KEY=value lines, the latter winning).
+A prefix's config has only what differs from them, so changed defaults apply to every prefix that left them.
 """
 
 
@@ -2131,6 +2210,7 @@ def main(argv):
         "settings": lambda: cmd_settings(ui, arg(0)),
         "shortcuts": lambda: cmd_shortcuts(ui, arg(0)),
         "remove": lambda: cmd_remove(ui, arg(0)),
+        "reset": lambda: cmd_reset(ui, arg(0)),
         "rename": lambda: cmd_rename(ui, arg(0), arg(1)),
         "rename-shortcut": lambda: cmd_rename_shortcut(ui, arg(0), arg(1)),
         "list": cmd_list,
@@ -2144,8 +2224,8 @@ def main(argv):
     if cmd not in commands:
         print(USAGE, end="")
         return 0 if cmd in ("", "help", "-h", "--help") else 1
-    # Prefixes from before every setting was in their own config get the defaults written in, and the
-    # launch script that reads only that
+    # Every prefix gets the launch script that reads the defaults too; one whose config had every
+    # setting copied in keeps only what differs from them
     for name in prefix_names():
         try:
             write_launch_script(Prefix(name))

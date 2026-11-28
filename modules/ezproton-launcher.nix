@@ -87,9 +87,9 @@ in
         PROTONPATH = "GE-Proton-Latest";
       };
       description = ''
-        Environment variables every prefix starts with, written to /etc/ezproton-launcher/config.
-        Any Proton option works. They are copied into a new prefix's config; changing them later
-        leaves existing prefixes as they are (Settings has Reset to defaults).
+        Environment variables every prefix uses, written to /etc/ezproton-launcher/config.
+        Any Proton option works. A prefix's config has only what was changed in its Settings, so
+        changing these applies to every prefix that left them as they were.
         `PROTONPATH` can be a name from `~/.local/share/Steam/compatibilitytools.d`
         (see services.ezproton), a full path, or a version umu downloads itself.
         Booleans become 1 and 0.
