@@ -31,6 +31,10 @@ services.ezupgrade = { enable = true; schedule = "*-*-* 04:00"; };   # flake and
 | `services.ezupgrade.homebrew` | bool | false | macOS only (the option does not exist on NixOS): update Homebrew and upgrade its packages before the rebuild |
 | `services.ezupgrade.notify` | bool | true | Tell about it through eznotify, when that is enabled |
 | `services.ezupgrade.notifyOnSuccess` | bool | true | Also a message when it worked, not only when it failed |
+| `services.ezupgrade.lowPriority.enable` | bool | true | Slow the computer down as little as possible (a game being played): the upgrade and the Nix daemon get CPU and disk time only when nothing else wants it, and fewer builds run at once. See Notes |
+| `services.ezupgrade.lowPriority.maxJobs` | positive int | `2` | Builds at once during the upgrade (`--max-jobs`) |
+| `services.ezupgrade.lowPriority.cores` | positive int | `2` | Cores each of those builds uses (`--cores`) |
+| `services.ezupgrade.lowPriority.memoryHigh` | str | `"50%"` | NixOS only: above this much memory (`50%` of the RAM, or `8G`) the Nix daemon and the upgrade are slowed down instead of pushing other programs into swap (systemd `MemoryHigh`) |
 
 ## 📝 Notes
 
@@ -40,6 +44,7 @@ services.ezupgrade = { enable = true; schedule = "*-*-* 04:00"; };   # flake and
 - `schedule` is a systemd calendar expression. NixOS takes any (`man systemd.time`). macOS (launchd) takes `hourly`, `daily`, `weekly`, `monthly` and `[WEEKDAYS] [*-MONTH-DAY] HH:MM` (weekdays as `Mon`, `Sat,Sun` or `Mon..Fri`; `*` or a number for month and day); anything else stops the build with a message.
 - macOS has no randomized delay in launchd, so the daemon sleeps for the random time before it starts.
 - macOS: the daemon starts `/run/current-system/sw/bin/ezupgrade-run`, a path that stays the same when the script changes. The daemon's plist then stays the same too, so the rebuild does not restart the daemon (and kill the upgrade) in the middle of the run.
+- Low priority: the building is done by the Nix daemon, so it gets idle CPU and disk priority too (NixOS: `nix.daemonCPUSchedPolicy` and `daemonIOSchedClass` `idle`, and `MemoryHigh` on `nix-daemon`; macOS: `nix.daemonProcessType = "Background"` and `daemonIOLowPriority`). That applies to every build, also rebuilds by hand; set those options yourself to change it. Downloads are not held back, and the idle disk priority only works with a disk scheduler that has priorities (BFQ), not with `none`, which NVMe drives often use.
 - To replace a hand-made upgrade daemon, remove it and enable this.
 
 *ezupgrade is part of eznixpkgs.*

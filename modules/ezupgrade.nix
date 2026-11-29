@@ -116,11 +116,21 @@ let
       ${optionalString cfg.homebrew "sudo -u ${escapeShellArg cfg.user} ${brew} update && sudo -u ${escapeShellArg cfg.user} ${brew} upgrade || rc=1"}
       { ${optionalString cfg.update "sudo -u ${escapeShellArg cfg.user} /nix/var/nix/profiles/default/bin/nix flake update${lockFlag} --flake ${escapeShellArg cfg.flake} &&"}
         /run/current-system/sw/bin/darwin-rebuild switch --flake ${escapeShellArg target}${
-          concatMapStrings (c: " && ${c}") postCommands
-        }; } || rc=1
+          concatMapStrings (f: " ${f}") jobFlags
+        }${concatMapStrings (c: " && ${c}") postCommands}; } || rc=1
       exit $rc
     ''
   );
+
+  # Low priority: fewer builds at once during the upgrade, so the CPU keeps cores free, stays cooler
+  # and boosts the ones in use
+  lp = cfg.lowPriority;
+  jobFlags = optionals lp.enable [
+    "--max-jobs"
+    (toString lp.maxJobs)
+    "--cores"
+    (toString lp.cores)
+  ];
 
   target = "path:${cfg.flake}#${cfg.configuration}";
   lockFlag = optionalString cfg.commitLockFile " --commit-lock-file";
@@ -238,6 +248,31 @@ in
       default = true;
       description = "Also send a message when the upgrade worked, not only when it failed.";
     };
+
+    lowPriority.enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Run the upgrade so that it slows the computer down as little as possible, such as a game being played: the upgrade and the Nix daemon (which does the building) get CPU and disk time only when nothing else wants it, fewer builds run at once, and on NixOS the daemon's memory is held back before it pushes other programs into swap. The daemon's settings apply to every build, also rebuilds by hand. Downloads are not held back.";
+    };
+
+    lowPriority.maxJobs = mkOption {
+      type = types.ints.positive;
+      default = 2;
+      description = "How many builds run at once during the upgrade (`--max-jobs`).";
+    };
+
+    lowPriority.cores = mkOption {
+      type = types.ints.positive;
+      default = 2;
+      description = "How many cores each of those builds uses (`--cores`).";
+    };
+
+    lowPriority.memoryHigh = mkOption {
+      type = types.str;
+      default = "50%";
+      example = "8G";
+      description = "NixOS only: above this much memory the Nix daemon and the upgrade job are slowed down and have memory taken back, instead of pushing other programs into swap (systemd `MemoryHigh`). A share of the RAM (`50%`) or a size (`8G`).";
+    };
   }
   // optionalAttrs (!isNixOS) {
     # Only exists on macOS, where nothing else updates Homebrew
@@ -277,7 +312,17 @@ in
             flake = target;
             dates = calendar;
             randomizedDelaySec = "${toString delaySeconds}s";
+            flags = jobFlags;
           };
+
+          # The building is done by the Nix daemon, so it gets the low priority too
+          nix = mkIf (lp.enable && config.nix.enable) {
+            daemonCPUSchedPolicy = mkDefault "idle";
+            daemonIOSchedClass = mkDefault "idle";
+          };
+          systemd.services.nix-daemon.serviceConfig.MemoryHigh = mkIf (lp.enable && config.nix.enable) (
+            mkDefault lp.memoryHigh
+          );
 
           # With a flake, nixos-upgrade does not touch the lock file, so it is updated first.
           systemd.services.nixos-upgrade = {
@@ -290,6 +335,13 @@ in
               (mkIf cfg.waitForNetwork (mkBefore (waitForNetwork "${pkgs.curl}/bin/curl")))
               (mkIf cfg.update "runuser -u ${escapeShellArg cfg.user} -- nix flake update${lockFlag} --flake ${escapeShellArg cfg.flake}")
             ];
+            # The evaluation, the garbage collection and the optimising run in the job itself
+            serviceConfig = mkIf lp.enable {
+              CPUSchedulingPolicy = "idle";
+              IOSchedulingClass = "idle";
+              Nice = 19;
+              MemoryHigh = lp.memoryHigh;
+            };
           };
         }
       else
@@ -306,7 +358,18 @@ in
               EnvironmentVariables.PATH = "/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin";
               StandardOutPath = "/var/log/ezupgrade.log";
               StandardErrorPath = "/var/log/ezupgrade.log";
+            }
+            // optionalAttrs lp.enable {
+              ProcessType = "Background";
+              LowPriorityIO = true;
+              Nice = 19;
             };
+          };
+
+          # The building is done by the Nix daemon, so it gets the low priority too
+          nix = mkIf (lp.enable && config.nix.enable or true) {
+            daemonProcessType = mkDefault "Background";
+            daemonIOLowPriority = mkDefault true;
           };
         }
     )
