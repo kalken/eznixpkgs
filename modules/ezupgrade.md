@@ -31,7 +31,7 @@ services.ezupgrade = { enable = true; schedule = "*-*-* 04:00"; };   # flake and
 | `services.ezupgrade.homebrew` | bool | false | macOS only (the option does not exist on NixOS): update Homebrew and upgrade its packages before the rebuild |
 | `services.ezupgrade.notify` | bool | true | Tell about it through eznotify, when that is enabled |
 | `services.ezupgrade.notifyOnSuccess` | bool | true | Also a message when it worked, not only when it failed |
-| `services.ezupgrade.lowPriority.enable` | bool | true | Slow the computer down as little as possible (a game being played): the upgrade and the Nix daemon get CPU and disk time only when nothing else wants it, and fewer builds run at once. See Notes |
+| `services.ezupgrade.lowPriority.enable` | bool | false | Slow the computer down as little as possible (a game being played): the upgrade and the Nix daemon get CPU and disk time only when nothing else wants it, and fewer builds run at once. See Notes |
 | `services.ezupgrade.lowPriority.maxJobs` | positive int | `2` | Builds at once during the upgrade (`--max-jobs`) |
 | `services.ezupgrade.lowPriority.cores` | positive int | `2` | Cores each of those builds uses (`--cores`) |
 | `services.ezupgrade.lowPriority.memoryHigh` | str | `"50%"` | NixOS only: above this much memory (`50%` of the RAM, or `8G`) the Nix daemon and the upgrade are slowed down instead of pushing other programs into swap (systemd `MemoryHigh`) |

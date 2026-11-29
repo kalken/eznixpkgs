@@ -251,7 +251,7 @@ in
 
     lowPriority.enable = mkOption {
       type = types.bool;
-      default = true;
+      default = false;
       description = "Run the upgrade so that it slows the computer down as little as possible, such as a game being played: the upgrade and the Nix daemon (which does the building) get CPU and disk time only when nothing else wants it, fewer builds run at once, and on NixOS the daemon's memory is held back before it pushes other programs into swap. The daemon's settings apply to every build, also rebuilds by hand. Downloads are not held back.";
     };
 
