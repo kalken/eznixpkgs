@@ -47,6 +47,9 @@ let
       // optionalAttrs vlan.enableDHCPv4 {
         DHCPServer = "yes";
       }
+      // optionalAttrs vlan.enableMDNS {
+        MulticastDNS = true;
+      }
       // optionalAttrs vlan.enableDHCPv6 {
         DHCPPrefixDelegation = "yes";
         IPv6SendRA = "yes";
@@ -104,6 +107,19 @@ let
       IPv6, which the router does not answer, so clients fall back to IPv4. DNS over HTTPS is
       not affected. Clients that eznetns routes through a netns (route.interfaces,
       route.macs) are left alone.
+    '';
+  };
+
+  # mDNS, shared by the bridge and every VLAN
+  enableMDNSOption = mkOption {
+    type = types.bool;
+    default = false;
+    description = ''
+      Answer mDNS (multicast DNS, `name.local`) on this interface with systemd-resolved, so
+      Macs and others on it find this router by name and see the services it advertises in
+      `/etc/systemd/dnssd/*.dnssd` files (e.g. a Samba share for Time Machine). mDNS does not
+      cross subnets, so turn it on for each one that should see them. Never on the WAN. Do
+      not also enable Avahi: both want UDP port 5353.
     '';
   };
 
@@ -217,6 +233,7 @@ let
 
   vlanNetdevs = concatMapAttrs mkVlanNetdev cfg.vlan;
   vlanNetworks = concatMapAttrs mkVlanNetwork cfg.vlan;
+  anyMDNS = any (i: i.enableMDNS) ([ cfg.bridge ] ++ attrValues cfg.vlan);
 
 in
 {
@@ -381,6 +398,7 @@ in
           VLAN. Ports in `devices` are on the LAN only; an entry here for the same interface replaces that.
         '';
       };
+      enableMDNS = enableMDNSOption;
       forceLocalDNS = forceLocalDNSOption;
       staticLeases = staticLeasesOption;
       dhcpOptions = dhcpOptionsOption;
@@ -636,6 +654,7 @@ in
                 description = "Advertise this router as DNS server via DHCP";
               };
               forceLocalDNS = forceLocalDNSOption;
+              enableMDNS = enableMDNSOption;
 
               staticLeases = staticLeasesOption;
               dhcpOptions = dhcpOptionsOption;
@@ -714,6 +733,8 @@ in
             Resolve = {
               # LLMNR answers on the LAN can be spoofed, and nothing here needs it
               LLMNR = mkDefault "false";
+              # Global switch only: each link still needs MulticastDNS in its .network
+              MulticastDNS = mkIf anyMDNS "true";
               DNSStubListenerExtra =
                 (optional cfg.bridge.enableDNS cfg.bridge.address)
                 ++ (builtins.filter (x: x != null) (
@@ -728,7 +749,8 @@ in
         {
           llmnr = mkDefault "false";
           extraConfig =
-            (optionalString cfg.bridge.enableDNS "DNSStubListenerExtra=${cfg.bridge.address}\n")
+            (optionalString anyMDNS "MulticastDNS=yes\n")
+            + (optionalString cfg.bridge.enableDNS "DNSStubListenerExtra=${cfg.bridge.address}\n")
             + (concatMapStringsSep "\n" (vlan: "DNSStubListenerExtra=${vlan.address}") (
               builtins.filter (v: v.enableDNS) (builtins.attrValues cfg.vlan)
             ));
@@ -894,6 +916,9 @@ in
           }
           // optionalAttrs cfg.bridge.enableDHCPv4 {
             DHCPServer = "yes";
+          }
+          // optionalAttrs cfg.bridge.enableMDNS {
+            MulticastDNS = true;
           };
           # The bridge itself is on the LAN untagged and on every VLAN tagged, which is
           # what the VLAN interfaces on top of it receive
@@ -1016,7 +1041,11 @@ in
     ];
 
     # Open ports on VLAN interfaces (global vlanFirewallPorts merged with per-VLAN allowedTCPPorts/allowedUDPPorts)
-    networking.firewall.interfaces = builtins.listToAttrs (
+    networking.firewall.interfaces = {
+      # mDNS
+      ${cfg.bridge.name}.allowedUDPPorts = optional cfg.bridge.enableMDNS 5353;
+    }
+    // builtins.listToAttrs (
       map (vlanName: {
         name = vlanName;
         value = {
@@ -1029,7 +1058,8 @@ in
             cfg.vlanFirewallPorts.allowedUDPPorts
             ++ cfg.vlan.${vlanName}.allowedUDPPorts
             ++ optional cfg.vlan.${vlanName}.enableDNS 53
-            ++ optional cfg.vlan.${vlanName}.enableDHCPv4 67;
+            ++ optional cfg.vlan.${vlanName}.enableDHCPv4 67
+            ++ optional cfg.vlan.${vlanName}.enableMDNS 5353;
         };
       }) (builtins.attrNames cfg.vlan)
     );
