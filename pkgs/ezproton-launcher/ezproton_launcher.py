@@ -2457,6 +2457,7 @@ USAGE = f"""Usage: {APP} <command>
 
   gui                       open a window with the prefixes
   proton                    open a window to download Proton versions (with ezproton)
+  upgrade                   give every prefix this version's launch script and start menu entries
   --version                 print the version
   add [file.exe]            add a program: an installer is run in a new prefix, a program that
                             is already installed is added as it is. It asks which.
@@ -2495,6 +2496,10 @@ def main(argv):
     cmd, args = (argv[0], argv[1:]) if argv else ("", [])
     if cmd in ("--version", "version"):
         print(f"{APP} {VERSION}")
+        return 0
+    # Run by NixOS after a switch and at login (system.userActivationScripts), with no window
+    if cmd == "upgrade":
+        upgrade_all()
         return 0
     ui = QtUI() if gui_available() else TermUI()
 

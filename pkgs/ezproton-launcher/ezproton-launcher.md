@@ -18,6 +18,7 @@ Install and launch Windows programs and games with Proton, without Steam or a la
 - **Saves: Import from prefix** copies the Windows user folder of a prefix made elsewhere (Heroic, Steam, Lutris, plain Wine) into this one, with the same rule: files from there replace the ones here, others stay. Choose the prefix folder (with `drive_c` in it) or the folder above it that holds `pfx`. Folders that are links to elsewhere, such as a `Documents` that Wine links to `~/Documents`, are left out and named afterwards, since those files are on the disk already
 - Under **Open With** in the file manager: **Add installed program**, **Install in an existing prefix** and **Add to an existing prefix**
 - Starting a program involves neither Python nor ezproton-launcher: its start menu entry runs the prefix's `launch` script, which reads the settings and hands over to umu. The script reads them each time, so changed settings apply at once. `~/.local/share/ezproton-launcher/prefixes/<name>/launch [program.exe]` works from a terminal too
+- A new version updates every prefix's launch script and start menu entries by itself: the module runs `ezproton-launcher upgrade` after `nixos-rebuild switch` (for users who are logged in) and at login
 - One prefix per program in `~/.local/share/ezproton-launcher/prefixes/<name>/`; settings are plain `KEY=value` environment variables, so any Proton option works
 
 ## 🚀 Quick Start

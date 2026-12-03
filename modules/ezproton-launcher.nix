@@ -127,6 +127,13 @@ in
       addTo
     ];
 
+    # Every prefix gets the new launch script and start menu entries after a switch (for users who
+    # are logged in) and at login, so a new version needs no opening of the window. Never fails the
+    # switch.
+    system.userActivationScripts.ezproton-launcher = ''
+      ${lib.getExe cfg.package} upgrade || true
+    '';
+
     environment.etc."ezproton-launcher/config".text = lib.concatStrings (
       lib.mapAttrsToList (k: v: "${k}=${toValue v}\n") cfg.defaults
     );
