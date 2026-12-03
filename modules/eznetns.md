@@ -126,6 +126,7 @@ What an instance with `nat` forwards sets up:
 - Accept rules for the forwarded ports in the generated netns firewall.
 - IPv4 forwarding on the host (`net.ipv4.conf.all.forwarding`).
 - A systemd-networkd config that marks the host end of the veth as unmanaged, so networkd's built-in rules for `ve-*` container interfaces do not replace its addresses.
+- mDNS and LLMNR switched off on the host end of the veth (with `resolvectl`, when systemd-resolved is enabled), so resolved never answers there with the host's addresses, e.g. when [ezrouter](ezrouter.md)'s `enableMDNS` turns mDNS on globally.
 
 Things to know:
 

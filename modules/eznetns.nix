@@ -211,6 +211,7 @@ let
     pkgs.iproute2
     pkgs.nftables
     pkgs.procps
+    config.systemd.package
   ];
 
   # Idempotent, runs after both setup and reload
@@ -286,7 +287,18 @@ let
 
       if ! ip link show ${veth.hostInterface} >/dev/null 2>&1; then
         ip link add ${veth.hostInterface} type veth peer name ${veth.nsInterface} netns ${name}
-      fi
+      fi${optionalString config.services.resolved.enable ''
+
+        # systemd-networkd does not manage the veth, so systemd-resolved would
+        # answer mDNS and LLMNR on it with all host addresses whenever they are
+        # on globally (ezrouter's enableMDNS). Retried briefly, since resolved
+        # may not have seen the new link yet. Lasts until the veth is removed.
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          if resolvectl mdns ${veth.hostInterface} no 2>/dev/null && resolvectl llmnr ${veth.hostInterface} no 2>/dev/null; then
+            break
+          fi
+          sleep 0.2
+        done''}
       ip addr replace ${veth.hostAddress}/${toString veth.prefixLength} dev ${veth.hostInterface}
       ip link set ${veth.hostInterface} up
       ip -n ${name} addr replace ${veth.nsAddress}/${toString veth.prefixLength} dev ${veth.nsInterface}
