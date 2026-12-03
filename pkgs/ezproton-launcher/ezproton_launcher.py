@@ -665,12 +665,25 @@ fi
 export WINEPREFIX="$dir/prefix" GAMEID="${GAMEID:-0}"
 # A Proton log (PROTON_LOG=1) goes in the prefix's folder, where @APP@ log finds it
 export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$dir}"
-# A name from ezproton (GE-Proton-Latest) becomes its full path. Anything else, such as a path or
-# a version umu downloads itself, is left to umu.
+# A name from compatibilitytools.d (GE-Proton-Latest) becomes its full path. A name umu downloads
+# itself is left to umu. A Proton that is not there stops here with a notification, since a start
+# menu entry has no terminal to show umu's error in.
+missing_proton() {
+  echo "launch: Proton $1 is missing" >&2
+  command -v notify-send >/dev/null &&
+    notify-send @APP@ "Proton $1 is missing. Download it in @APP@: Proton, or choose another in Settings."
+  exit 1
+}
 case ${PROTONPATH:-} in
-  '' | */*) ;;
-  *) if [ -d "$HOME/.local/share/Steam/compatibilitytools.d/$PROTONPATH" ]; then
+  '') ;;
+  */*) [ -d "$PROTONPATH" ] || missing_proton "$PROTONPATH" ;;
+  *) if [ -f "$HOME/.local/share/Steam/compatibilitytools.d/$PROTONPATH/proton" ]; then
     export PROTONPATH="$HOME/.local/share/Steam/compatibilitytools.d/$PROTONPATH"
+  else
+    case $PROTONPATH in
+      GE-Proton | GE-Latest | UMU-Latest | UMU-Proton | GE-Proton[0-9]*-[0-9]*) ;;
+      *) missing_proton "$PROTONPATH" ;;
+    esac
   fi ;;
 esac
 
