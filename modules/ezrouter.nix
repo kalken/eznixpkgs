@@ -906,7 +906,7 @@ in
           hook ingress priority filter
           devices = { ${
             concatMapStringsSep ", " (x: ''"${x}"'') ([ cfg.wan.device ] ++ attrNames bridgePorts)
-          } }
+          } } # ezrouter-offload-devices
         }
         chain forward {
           type filter hook forward priority filter + 10; policy accept;
@@ -914,6 +914,12 @@ in
         }
       '';
     };
+
+    # The build checks the ruleset in a kernel without these devices, where the flowtable
+    # would fail, so the check gets it without them
+    networking.nftables.preCheckRuleset = mkIf cfg.flowOffload ''
+      sed -i '/# ezrouter-offload-devices$/d' ruleset.conf
+    '';
 
     systemd.network.netdevs = mkMerge [
       {
