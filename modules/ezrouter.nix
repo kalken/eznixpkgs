@@ -271,6 +271,19 @@ in
       description = "Enable debug logging for systemd-networkd when ezrouter is enabled";
     };
 
+    flowOffload = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Forward the packets of a connection the firewall has accepted on a shortcut past the
+        rest of the routing and firewall path (an nftables flowtable, in software), so routing
+        takes much less CPU. Turn it on when the router's CPU limits the speed, e.g. a small
+        board on a fast line; a faster box gains nothing. Covers traffic between the WAN and
+        the bridge and its VLANs. Offloaded packets do not pass the forward chain, so its
+        counters and logs only see the start of each connection.
+      '';
+    };
+
     isolateVlans = mkOption {
       type = types.bool;
       default = true;
@@ -878,6 +891,26 @@ in
         chain prerouting {
           type nat hook prerouting priority dstnat; policy accept;
           ${dnsClients} fib daddr type != local meta l4proto { tcp, udp } th dport 53 redirect
+        }
+      '';
+    };
+
+    # flowOffload: connections the firewall accepted (established) skip the rest of the path.
+    # The devices are where packets come in: the WAN and the bridge's ports, the kernel finds
+    # its way through the bridge and the VLANs on top of it. Priority after the NixOS
+    # firewall's forward chain, so a packet that one drops is never offloaded
+    networking.nftables.tables.ezrouter-offload = mkIf cfg.flowOffload {
+      family = "inet";
+      content = ''
+        flowtable f {
+          hook ingress priority filter
+          devices = { ${
+            concatMapStringsSep ", " (x: ''"${x}"'') ([ cfg.wan.device ] ++ attrNames bridgePorts)
+          } }
+        }
+        chain forward {
+          type filter hook forward priority filter + 10; policy accept;
+          ct state established meta l4proto { tcp, udp } flow add @f
         }
       '';
     };
