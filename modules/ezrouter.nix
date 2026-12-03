@@ -277,10 +277,9 @@ in
       description = ''
         Forward the packets of a connection the firewall has accepted on a shortcut past the
         rest of the routing and firewall path (an nftables flowtable, in software), so routing
-        takes much less CPU. Turn it on when the router's CPU limits the speed, e.g. a small
-        board on a fast line; a faster box gains nothing. Covers traffic between the WAN and
-        the bridge and its VLANs. Offloaded packets do not pass the forward chain, so its
-        counters and logs only see the start of each connection.
+        takes much less CPU. Covers traffic between the WAN and the bridge and its VLANs.
+        Offloaded packets do not pass the forward chain, so its counters and logs only see the
+        start of each connection.
       '';
     };
 

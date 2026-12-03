@@ -11,7 +11,7 @@ A simple NixOS module for router setup with VLANs, DHCPv4/DHCPv6, DNS, and firew
 - NAT for internal interfaces
 - Port opening on any interface(s) with optional per-source-IP rate limiting
 - Port forwarding to internal hosts
-- Flow offload for slow hardware (optional)
+- Flow offload, accepted connections skip the routing and firewall path (optional)
 - DNS names for DHCP clients, from the name they send (optional)
 - Native Firewall rules are used.
 - **Smart defaults**: VLAN `address` and `subnetId` auto-derived from VLAN ID (only `id` is required)
@@ -44,7 +44,7 @@ A simple NixOS module for router setup with VLANs, DHCPv4/DHCPv6, DNS, and firew
 |--------|------|---------|-------------|
 | `services.ezrouter.enable` | bool | `false` | Enable the ezrouter module |
 | `services.ezrouter.debug` | bool | `false` | Enable debug logging (`SYSTEMD_LOG_LEVEL=debug`) for `systemd-networkd` |
-| `services.ezrouter.flowOffload` | bool | `false` | Forward accepted connections on a shortcut past the routing and firewall path, for when the router's CPU limits the speed. See [Firewall & NAT Behavior](#-firewall--nat-behavior) |
+| `services.ezrouter.flowOffload` | bool | `false` | Forward accepted connections on a shortcut past the routing and firewall path, which takes much less CPU. See [Firewall & NAT Behavior](#-firewall--nat-behavior) |
 | `services.ezrouter.isolateVlans` | bool | `true` | Block traffic between VLANs (inter-VLAN isolation) |
 | `services.ezrouter.vlanFirewallPorts.allowedTCPPorts` | list of port | `[]` | TCP ports on the router itself that clients on every VLAN may connect to. Does not affect routed traffic. |
 | `services.ezrouter.vlanFirewallPorts.allowedUDPPorts` | list of port | `[]` | UDP ports on the router itself that clients on every VLAN may reach, on top of DNS and DHCP. Does not affect routed traffic. |
@@ -232,7 +232,7 @@ wan.forwardPorts = [
 - **Inter-VLAN isolation**: When `isolateVlans = true`, forwarding between internal interfaces is dropped *before* NAT rules
 - **VLAN firewall ports**: `vlanFirewallPorts.allowedTCPPorts` / `allowedUDPPorts` apply to **all VLAN interfaces**; DNS (TCP and UDP 53) is opened on each VLAN with `enableDNS`, and DHCP (UDP 67) on each with `enableDHCPv4`; per-VLAN `vlan.<name>.allowedTCPPorts` / `allowedUDPPorts` are merged on top for that interface only
 - **Trusted interfaces**: Listed in `trustedInterfaces` bypass firewall restrictions (default: bridge only)
-- **Flow offload** (`flowOffload = true`, off by default): once the firewall has accepted a connection, the rest of its packets skip the routing and firewall path (an nftables flowtable, table `inet ezrouter-offload`, in software), which takes much less CPU. Worth it when the router's CPU limits the speed, e.g. a small board on a gigabit line; check with `top` on the router during a speed test from a client. Covers traffic between the WAN and the bridge and its VLANs, NAT included; traffic to or from any other interface (an [eznetns](eznetns.md) netns, a VPN) keeps the normal path, since an offloaded connection would lose the routing mark eznetns sends its clients into the netns with. Offloaded packets do not pass the forward chain, so its counters and logs only see the start of each connection, and a connection that is already open keeps its path until it ends
+- **Flow offload** (`flowOffload = true`, off by default): once the firewall has accepted a connection, the rest of its packets skip the routing and firewall path (an nftables flowtable, table `inet ezrouter-offload`, in software), which takes much less CPU. Covers traffic between the WAN and the bridge and its VLANs, NAT included; traffic to or from any other interface (an [eznetns](eznetns.md) netns, a VPN) keeps the normal path, since an offloaded connection would lose the routing mark eznetns sends its clients into the netns with. Offloaded packets do not pass the forward chain, so its counters and logs only see the start of each connection, and a connection that is already open keeps its path until it ends
 
 ## 🌐 DNS Configuration
 
