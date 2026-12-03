@@ -32,6 +32,14 @@ let
     in
     optionalAttrs (all != [ ]) { SendOption = all; };
 
+  # Names DHCP clients send with their request, resolvable as name.<domain> on the bridge and
+  # name.<vlan>.<domain> on a VLAN (leaseNames), so the same name on two VLANs does not mix
+  leaseDomain =
+    iface: subdomain:
+    optionalAttrs (iface.leaseNames && cfg.domain != null && cfg.domain != "") {
+      LocalLeaseDomain = optionalString (subdomain != null) "${subdomain}." + cfg.domain;
+    };
+
   # Function to generate network configuration for a VLAN
   mkVlanNetwork = name: vlan: {
     "60-${name}" = {
@@ -69,7 +77,8 @@ let
         PoolOffset = 10;
         DNS = if vlan.enableDNS then "_server_address" else "";
       }
-      // dhcpSendOptions vlan.enableDNS vlan.dhcpOptions;
+      // dhcpSendOptions vlan.enableDNS vlan.dhcpOptions
+      // leaseDomain vlan name;
     }
     // mkStaticLeases vlan.staticLeases;
   };
@@ -121,6 +130,20 @@ let
       `hostname.local` resolves only to this interface's own addresses. mDNS does not cross
       subnets, so turn it on for each one that should see them. Never on the WAN. Do not
       also enable Avahi: both want UDP port 5353.
+    '';
+  };
+
+  # DHCP client names in DNS, shared by the bridge and every VLAN
+  leaseNamesOption = mkOption {
+    type = types.bool;
+    default = false;
+    description = ''
+      Make each client that gets a DHCPv4 lease on this interface resolvable by the name it
+      sends with its request, through the router's DNS server: `name.<domain>` on the bridge
+      (e.g. `phone.lan`), `name.<vlan>.<domain>` on a VLAN (e.g. `printer.iot.lan`), so the
+      same name on two VLANs does not mix (systemd-networkd's `LocalLeaseDomain=`, needs systemd 259 or newer, and
+      `domain`). Clients that send no name get none. Names in the hosts file (this router,
+      static leases with a `name`) come first, so a client cannot take one of those.
     '';
   };
 
@@ -400,6 +423,7 @@ in
         '';
       };
       enableMDNS = enableMDNSOption;
+      leaseNames = leaseNamesOption;
       forceLocalDNS = forceLocalDNSOption;
       staticLeases = staticLeasesOption;
       dhcpOptions = dhcpOptionsOption;
@@ -656,6 +680,7 @@ in
               };
               forceLocalDNS = forceLocalDNSOption;
               enableMDNS = enableMDNSOption;
+              leaseNames = leaseNamesOption;
 
               staticLeases = staticLeasesOption;
               dhcpOptions = dhcpOptionsOption;
@@ -953,7 +978,8 @@ in
             PoolOffset = 10;
             DNS = if cfg.bridge.enableDNS then "_server_address" else "";
           }
-          // dhcpSendOptions cfg.bridge.enableDNS cfg.bridge.dhcpOptions;
+          // dhcpSendOptions cfg.bridge.enableDNS cfg.bridge.dhcpOptions
+          // leaseDomain cfg.bridge null;
         }
         // mkStaticLeases cfg.bridge.staticLeases;
       }
@@ -1002,6 +1028,12 @@ in
     );
 
     assertions = [
+      {
+        assertion =
+          !(any (i: i.leaseNames) ([ cfg.bridge ] ++ attrValues cfg.vlan))
+          || (cfg.domain != null && cfg.domain != "" && versionAtLeast config.systemd.package.version "259");
+        message = "services.ezrouter: leaseNames needs domain set and systemd 259 or newer";
+      }
       {
         assertion = all (i: elem i cfg.internalInterfaces) ([ cfg.bridge.name ] ++ attrNames cfg.vlan);
         message = "services.ezrouter: internalInterfaces must include the bridge and every VLAN, or the missing ones are neither isolated nor NATed (it is ${toString cfg.internalInterfaces})";

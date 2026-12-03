@@ -11,6 +11,7 @@ A simple NixOS module for router setup with VLANs, DHCPv4/DHCPv6, DNS, and firew
 - NAT for internal interfaces
 - Port opening on any interface(s) with optional per-source-IP rate limiting
 - Port forwarding to internal hosts
+- DNS names for DHCP clients, from the name they send (optional)
 - Native Firewall rules are used.
 - **Smart defaults**: VLAN `address` and `subnetId` auto-derived from VLAN ID (only `id` is required)
 
@@ -93,6 +94,7 @@ bridge.ports.enp5s0.tagged = [ 4 ];             # VLAN 4 is carried through to a
 | `bridge.enableDNS` | bool | `true` | Advertise router as DNS server via DHCP on bridge |
 | `bridge.forceLocalDNS` | bool | `false` | Send DNS from bridge clients that use another server to the router anyway, see [DNS Configuration](#-dns-configuration) |
 | `bridge.enableMDNS` | bool | `false` | Answer mDNS (`hostname.local`) and advertise `/etc/systemd/dnssd/*.dnssd` services on the bridge, see [mDNS](#-mdns) |
+| `bridge.leaseNames` | bool | `false` | Make DHCP clients on the bridge resolvable by the name they send, as `name.<domain>`, see [DHCP Client Names](#-dhcp-client-names) |
 | `bridge.staticLeases` | list of submodule | `[]` | Clients that always get the same DHCPv4 address. See [Static Leases](#-static-leases) below. |
 | `bridge.dhcpOptions` | list of str | `[]` | Further DHCPv4 options to send, each as `number:type:value` (systemd-networkd's `SendOption=`), e.g. `"44:ipv4address:192.168.1.1"` for a WINS server |
 
@@ -112,6 +114,7 @@ bridge.ports.enp5s0.tagged = [ 4 ];             # VLAN 4 is carried through to a
 | `vlan.<name>.enableDNS` | bool | `true` | Advertise router as DNS server via DHCP on this VLAN. |
 | `vlan.<name>.forceLocalDNS` | bool | `false` | Send DNS from clients on this VLAN that use another server to the router anyway, see [DNS Configuration](#-dns-configuration). |
 | `vlan.<name>.enableMDNS` | bool | `false` | Answer mDNS and advertise `.dnssd` services on this VLAN, see [mDNS](#-mdns). |
+| `vlan.<name>.leaseNames` | bool | `false` | The same for DHCP clients on this VLAN, as `name.<vlan>.<domain>` (e.g. `printer.iot.lan`). |
 | `vlan.<name>.staticLeases` | list of submodule | `[]` | Clients that always get the same DHCPv4 address on this VLAN. See [Static Leases](#-static-leases) below. |
 | `vlan.<name>.dhcpOptions` | list of str | `[]` | Further DHCPv4 options to send on this VLAN, as for the bridge |
 | `vlan.<name>.allowedTCPPorts` | list of port | `[]` | TCP ports on the router itself that clients on this VLAN may connect to. Added to `vlanFirewallPorts.allowedTCPPorts`. Does not affect routed traffic. |
@@ -168,6 +171,15 @@ vlan.iot.staticLeases = [
 ```
 
 A client picks up its fixed address the next time it renews its lease; reconnect it to force that. Names are served from the router's hosts file, so they resolve for every client that uses the router as DNS server.
+
+## 🏷️ DHCP Client Names
+
+With `leaseNames = true` on the bridge or a VLAN, every client that gets a DHCPv4 lease there resolves through the router's DNS server by the name it sends with its request: as `name.<domain>` on the bridge (`domain` must be set, e.g. `lan`), and as `name.<vlan>.<domain>` on a VLAN (e.g. `printer.iot.lan`). It uses systemd-networkd's `LocalLeaseDomain=` (systemd 259 or newer); nothing else is installed.
+
+- A NixOS machine sends its host name, so `ezberry` resolves as `ezberry.lan` without a static lease `name`. Keep the static lease if it needs a fixed address
+- Clients that send no name get none, and phones and Macs often send names like `android-3f2a…` or `Johns-MacBook-Pro`. Give those a static lease with a `name`
+- Each VLAN has its own subdomain, so a `printer` on two VLANs does not mix. The names are still visible from every interface (the DNS server cannot tell where a query came from); isolation still blocks the traffic itself. VLAN clients get `domain` as their search domain, so short names find bridge clients, not their own VLAN's
+- Names in the hosts file (this router, static leases with a `name`) are looked up first, so they win and a client cannot take one of them
 
 ## 🔓 Open Ports
 
