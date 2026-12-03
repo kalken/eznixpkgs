@@ -908,9 +908,24 @@ in
             concatMapStringsSep ", " (x: ''"${x}"'') ([ cfg.wan.device ] ++ attrNames bridgePorts)
           } } # ezrouter-offload-devices
         }
+        # Only between the WAN and the bridge and its VLANs. An offloaded connection's
+        # return path is looked up again without the mark eznetns routes its clients
+        # into a netns with, so their traffic (to and from a ve-* link) keeps the normal path
+        set routed {
+          type ifname
+          elements = { ${
+            concatMapStringsSep ", " (x: ''"${x}"'') (
+              [
+                cfg.wan.device
+                cfg.bridge.name
+              ]
+              ++ attrNames cfg.vlan
+            )
+          } }
+        }
         chain forward {
           type filter hook forward priority filter + 10; policy accept;
-          ct state established meta l4proto { tcp, udp } flow add @f
+          iifname @routed oifname @routed ct state established meta l4proto { tcp, udp } flow add @f
         }
       '';
     };
