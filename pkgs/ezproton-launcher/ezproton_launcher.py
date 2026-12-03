@@ -1469,6 +1469,46 @@ class QtUI(TermUI):
             for widget in (proton_label, proton):
                 use_default(widget, lambda _=False: proton.setCurrentText(standard_version))
         mark_proton()
+
+        # A Proton that is not installed is said under the box, with the Proton window to download it.
+        # Save still works, so the other settings can be changed before it is there.
+        proton_missing = QtWidgets.QLabel()
+        proton_missing.setWordWrap(True)
+        proton_missing.setStyleSheet("color: #d03030")
+        download_proton = QtWidgets.QPushButton("Download Proton...")
+        download_proton.setAutoDefault(False)
+        download_proton.setToolTip("Choose a Proton version to download with ezproton")
+        missing_line = QtWidgets.QHBoxLayout()
+        missing_line.addWidget(proton_missing, 1)
+        missing_line.addWidget(download_proton)
+        layout.addLayout(missing_line)
+
+        def check_proton(_=None):
+            problem = proton_problem(proton.currentText())
+            proton_missing.setText(problem or "")
+            proton_missing.setVisible(bool(problem))
+            download_proton.setVisible(bool(problem) and bool(shutil.which("ezproton")))
+
+        def open_proton():
+            try:
+                self.proton_window(proton.currentText())
+            except Abort as e:
+                self.error(str(e))
+            chosen = proton.currentText()
+            names = proton_versions()
+            for version in (chosen, current, standard_version):
+                if version and version not in names:
+                    names.append(version)
+            proton.blockSignals(True)
+            proton.clear()
+            proton.addItems(names)
+            proton.setCurrentText(chosen)
+            proton.blockSignals(False)
+            check_proton()
+
+        download_proton.clicked.connect(open_proton)
+        proton.currentTextChanged.connect(check_proton)
+        check_proton()
         layout.addLayout(grid)
         tip = ("Any Proton or Wine environment variable, such as WINEDLLOVERRIDES=dinput8=n,b. "
                "These are for this prefix, on top of the defaults; KEY= with nothing after it clears one")
