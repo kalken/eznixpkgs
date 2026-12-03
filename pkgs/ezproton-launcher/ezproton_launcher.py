@@ -1671,11 +1671,8 @@ def cmd_add(ui, mode=None, file=None):
     if not name:
         raise Abort("empty prefix name")
     prefix = Prefix(name)
-    # A prefix that exists gets the program added, also one that has no start menu entries now.
-    # One where this same installer ran but whose program was never picked carries on below instead.
-    marker = prefix.dir / ".installed"
-    resume = mode == "install" and not prefix.exe and marker.exists() and marker.read_text().strip() == file
-    if prefix.exists() and not resume:
+    # A prefix that exists gets the program added, also one that has no start menu entries now
+    if prefix.exists():
         if mode == "install":
             install_in_prefix(ui, prefix, file, log)
         else:
@@ -1712,11 +1709,7 @@ def cmd_add(ui, mode=None, file=None):
             exe = real_file(exe)
             apply_category(prefix, category)
     else:
-        # A prefix where this installer ran but that never got its exe picked skips the installer.
-        # The marker holds the installer, so another one still runs.
-        if not resume:
-            run_in_prefix(ui, prefix, file, log)
-            marker.write_text(file + "\n")
+        run_in_prefix(ui, prefix, file, log)
         # The shortcuts the installer made tell which files are the program and its helpers
         rows = shortcut_programs(prefix.wine)
         picks = ui.pick_shortcuts(rows, None, dict((e, n) for n, e in rows), category=prefix.category)
@@ -1743,7 +1736,9 @@ def install_in_prefix(ui, prefix, installer, log=False):
     """Run an installer in a prefix that exists, then offer the new shortcuts."""
     before = {e for _, e in shortcut_programs(prefix.wine)}
     run_in_prefix(ui, prefix, installer, log)
-    new = [e for _, e in shortcut_programs(prefix.wine) if e not in before]
+    after = [e for _, e in shortcut_programs(prefix.wine)]
+    # A prefix with nothing in the start menu, such as one whose installer ran before, gets all ticked
+    new = [e for e in after if e not in before] if prefix.exe else after
     if not ui.gui:
         ui.info(f'Installed in the prefix of {prefix.name}. Run: {APP} shortcuts "{prefix.name}"')
         return
