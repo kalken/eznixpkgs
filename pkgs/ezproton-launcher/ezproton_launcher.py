@@ -1565,8 +1565,10 @@ class QtUI(TermUI):
         layout.addWidget(self.label(f"Proton versions go in ~/{TOOLS.relative_to(HOME)}. Latest keeps its name when it is "
                                     "updated, so prefixes that use it never need changing.", width))
         kind = QtWidgets.QComboBox()
-        kind.addItems([label for label, _, _ in EZPROTON_KINDS])
+        # The last choice lists every installed version, also ones that are not from ezproton
+        kind.addItems([label for label, _, _ in EZPROTON_KINDS] + ["All installed"])
         layout.addWidget(kind)
+        layout.addWidget(QtWidgets.QLabel("Right-click an installed version to remove it."))
         releases = QtWidgets.QListWidget()
         releases.setMinimumHeight(300)
         layout.addWidget(releases)
@@ -1577,12 +1579,22 @@ class QtUI(TermUI):
         job = {"what": None, "tags": {}}
 
         def chosen_kind():
-            return EZPROTON_KINDS[kind.currentIndex()]
+            i = kind.currentIndex()
+            return EZPROTON_KINDS[i] if i < len(EZPROTON_KINDS) else (None, None, None)
 
         def fill():
             """The list from what is known: Latest first, then the releases, the installed ones marked."""
             _, variant, latest = chosen_kind()
             releases.clear()
+            made["Install"].setEnabled(bool(variant) and job["what"] is None)
+            if not variant:
+                for name in proton_versions():
+                    tag = installed_tag(name)
+                    item = QtWidgets.QListWidgetItem(f"{name}  ({tag})" if tag else name)
+                    item.setData(QtCore.Qt.UserRole, name)
+                    releases.addItem(item)
+                releases.setCurrentRow(0)
+                return
             tag = installed_tag(latest)
             item = QtWidgets.QListWidgetItem(f"{latest}  (installed: {tag})" if tag else
                                              f"{latest}  (newest release, kept up to date)")
@@ -1598,6 +1610,8 @@ class QtUI(TermUI):
         def busy(on, text=""):
             for widget in (kind, releases, made["Install"]):
                 widget.setEnabled(not on)
+            if not on and not chosen_kind()[1]:
+                made["Install"].setEnabled(False)
             status.setText(text)
 
         def start(what, args, text):
@@ -1608,7 +1622,7 @@ class QtUI(TermUI):
         def list_releases():
             _, variant, _ = chosen_kind()
             fill()
-            if variant not in job["tags"]:
+            if variant and variant not in job["tags"]:
                 start(("list", variant), ["--list", "--variant", variant], "Reading the releases...")
 
         def install():
@@ -1617,6 +1631,8 @@ class QtUI(TermUI):
                 return
             name = item.data(QtCore.Qt.UserRole)
             _, variant, latest = chosen_kind()
+            if not variant:
+                return
             args = ["--latest", "--variant", variant] if name == latest else ["--variant", variant, "--release", name]
             start(("install", name), args, f"Downloading and installing {name}. This takes a few minutes...")
 
@@ -1644,6 +1660,39 @@ class QtUI(TermUI):
                 job["what"] = None
                 busy(False, "Could not start ezproton.")
 
+        def remove(name):
+            """Delete an installed version, after saying which prefixes use it."""
+            users = [n for n in prefix_names() if Prefix(n).setting("PROTONPATH") == name]
+            question = f"Remove {name}?"
+            if users:
+                question += f" These prefixes use it and will not start until it is back: {', '.join(users)}."
+            if name.endswith("-Latest"):
+                question += " If services.ezproton keeps it up to date, its next run installs it again."
+            if not self.ask_yesno(question):
+                return
+            try:
+                shutil.rmtree(TOOLS / name)
+            except OSError as e:
+                self.error(f"Could not remove {name}: {e}")
+                fill()
+                return
+            fill()
+            status.setText(f"Removed {name}.")
+
+        def context_menu(pos):
+            item = releases.itemAt(pos)
+            if not item or job["what"]:
+                return
+            name = item.data(QtCore.Qt.UserRole)
+            if "/" in name or not (TOOLS / name).is_dir():
+                return
+            releases.setCurrentItem(item)
+            menu = QtWidgets.QMenu(releases)
+            menu.addAction("Remove", lambda: remove(name))
+            menu.exec(releases.viewport().mapToGlobal(pos))
+
+        releases.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        releases.customContextMenuRequested.connect(context_menu)
         work.finished.connect(done)
         work.errorOccurred.connect(failed_to_start)
         kind.currentIndexChanged.connect(lambda _: list_releases())
