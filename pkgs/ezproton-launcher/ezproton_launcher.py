@@ -9,6 +9,7 @@ to umu. Without a display the questions are asked in the terminal.
 import os
 import html
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -645,6 +646,16 @@ load @SYSTEM_CONF@
 load "${XDG_CONFIG_HOME:-$HOME/.config}/@APP@/config"
 load "$dir/config"
 
+# A message on the desktop, since a start menu entry has no terminal. notify-send comes with
+# @APP@, so it works without libnotify installed; the one on the PATH is the fallback.
+notify() {
+  if [ -x @NOTIFY_SEND@ ]; then
+    @NOTIFY_SEND@ @APP@ "$1"
+  elif command -v notify-send >/dev/null; then
+    notify-send @APP@ "$1"
+  fi
+}
+
 if [ $# -gt 0 ]; then
   exe=$1
   shift
@@ -658,7 +669,7 @@ if [ -z "$exe" ]; then
 fi
 if ! command -v umu-run >/dev/null; then
   echo "launch: umu-run is not installed" >&2
-  command -v notify-send >/dev/null && notify-send @APP@ "umu-run is not installed"
+  notify "umu-run is not installed"
   exit 127
 fi
 
@@ -670,8 +681,7 @@ export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$dir}"
 # menu entry has no terminal to show umu's error in.
 missing_proton() {
   echo "launch: Proton $1 is missing" >&2
-  command -v notify-send >/dev/null &&
-    notify-send @APP@ "Proton $1 is missing. Download it in @APP@: Proton, or choose another in Settings."
+  notify "Proton $1 is missing. Download it in @APP@: Proton, or choose another in Settings."
   exit 1
 }
 case ${PROTONPATH:-} in
@@ -724,7 +734,10 @@ def keep_changes_only(prefix):
 def write_launch_script(prefix):
     """Write the prefix's launch script, or bring it up to date. A prefix whose script read only its own
     config (from when every setting was copied into it) keeps only what differs from the defaults."""
-    text = LAUNCH_SCRIPT.replace("@SYSTEM_CONF@", str(SYSTEM_CONF)).replace("@APP@", APP)
+    # The full path of the notify-send this program has, so the script finds it outside its PATH
+    notify_send = shlex.quote(shutil.which("notify-send") or "/nonexistent/notify-send")
+    text = (LAUNCH_SCRIPT.replace("@SYSTEM_CONF@", str(SYSTEM_CONF)).replace("@NOTIFY_SEND@", notify_send)
+            .replace("@APP@", APP))
     path = launch_script(prefix)
     try:
         old = path.read_text(encoding="utf-8")

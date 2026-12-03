@@ -7,6 +7,7 @@
   makeWrapper,
   umu-launcher,
   ezproton,
+  libnotify,
   fzf,
   icoutils,
   desktop-file-utils,
@@ -49,6 +50,7 @@ stdenvNoCC.mkDerivation {
         lib.makeBinPath [
           umu-launcher
           ezproton
+          libnotify
           fzf
           icoutils
           desktop-file-utils
