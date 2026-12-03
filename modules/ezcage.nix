@@ -31,17 +31,20 @@ let
   profileSubmodule = types.submodule {
     options = {
       command = mkOption {
-        type = types.str;
+        type = types.nullOr types.str;
+        default = null;
         example = "claude";
         description = ''
           Command to run. Looked up in `packages` first, then on the PATH of
-          whoever runs the profile.
+          whoever runs the profile. `null`: the shell of whoever runs it
+          (`$SHELL`). `ezcage <name> -- <command> [args]` runs another
+          command instead.
         '';
       };
       args = mkOption {
         type = types.listOf types.str;
         default = [ ];
-        description = "Arguments for the command. Arguments given after the profile name are added after these.";
+        description = "Arguments for the command (or the shell). Arguments given after the profile name are added after these.";
       };
       readWrite = mkOption {
         type = types.listOf types.str;
@@ -195,10 +198,8 @@ let
         }
       }/bin"
     ]
-    ++ [
-      "--"
-      p.command
-    ]
+    ++ [ "--" ]
+    ++ optional (p.command != null) p.command
     ++ p.args;
 in
 {

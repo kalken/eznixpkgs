@@ -18,7 +18,9 @@ already creates.
 ezcage --rw ~/photos --offline -- ./sort.sh             # no network
 ezcage --rw ~/project -- claude                         # host network
 ezcage --netns claude --rw /etc/nixos -- claude         # network through the claude netns
+ezcage --rw ~/project                                   # your shell ($SHELL)
 ezcage nixos                                            # profile
+ezcage nixos -- git log                                 # profile, another command
 ```
 
 ## Why this design
@@ -42,10 +44,16 @@ ezcage [--rw PATH]... [--ro PATH]... [--name NAME] [--workdir DIR]
        [--netns NAME | --offline] [--nix | --no-nix]
        [--user USER] [--group GROUP]... [--main-group GROUP] [--umask MASK]
        [--git] [--ssh-agent] [--path DIR]...
-       -- COMMAND [ARGS]...        (--signal-all: macOS only)
+       [-- COMMAND [ARGS]...]      (--signal-all: macOS only)
 ezcage --name NAME --claude-token        (macOS only)
 ezcage [OPTIONS]... PROFILE [ARGS]...
+ezcage [OPTIONS]... PROFILE -- COMMAND [ARGS]...
 ```
+
+- **No command**: the cage runs your shell (`$SHELL`), also for a profile
+  without `command`. Arguments after such a profile go to the shell.
+- **`PROFILE -- COMMAND`** runs COMMAND with the profile's options instead of
+  its own command and `args`, for example `ezcage claude -- bash`.
 
 - **Options before a profile** are added to the profile's own, for one run:
   `ezcage --ro /path/to/dir claude --continue`. `--rw`, `--ro`, `--group` and
@@ -187,7 +195,7 @@ ACL with `systemd.tmpfiles`.
 programs.ezcage = {
   enable = true;                       # command, ezcage user and group
   profiles.nixos = {                   # run with: ezcage nixos
-    command = "claude";
+    command = "claude";                # default: your shell
     groups = [ "eznix" ];              # may write /etc/nixos
     # mainGroup = "eznix";  umask = "0002";   # new files: group eznix, group-writable
     readWrite = [ "/etc/nixos" ];
@@ -201,7 +209,9 @@ programs.ezcage = {
 - Each profile gets its own user `ezcage-<name>` and a home in
   `/var/lib/ezcage/<name>`; ad-hoc runs use the shared `ezcage` user.
 - Profiles are written to `/etc/ezcage/profiles/<name>`, one argument per
-  line. `ezcage <name> [args]` reads them; extra args go to the command.
+  line: the options, `--`, then the command and `args` if set.
+  `ezcage <name> [args]` reads them; extra args go to the command, and
+  `ezcage <name> -- <command> [args]` replaces it.
 - `--user` only accepts `ezcage` or `ezcage-*`, never root or a real account.
 - Assertion: cage users must not be in `nix.settings.trusted-users`.
 - **No sudoers rule**: `ezcage` calls `sudo` itself, so normal sudo rights

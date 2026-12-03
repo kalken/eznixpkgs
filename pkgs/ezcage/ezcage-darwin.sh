@@ -7,9 +7,11 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ezcage [options] -- COMMAND [ARGS]...
-       ezcage [options] PROFILE [ARGS]...     (profiles from programs.ezcage.profiles;
-                                              options before it are added to its own)
+Usage: ezcage [options] [-- COMMAND [ARGS]...]   (no command: your shell, $SHELL)
+       ezcage [options] PROFILE [ARGS]...        (profiles from programs.ezcage.profiles;
+                                                 options before it are added to its own,
+                                                 ARGS to its command)
+       ezcage [options] PROFILE -- COMMAND [ARGS]...   (COMMAND instead of the profile's)
 
   --rw PATH         grant read-write access (repeatable)
   --ro PATH         grant read-only access (repeatable)
@@ -56,10 +58,28 @@ while [ $# -gt 0 ] && [[ "$1" == -* ]] && [[ "$1" != -- && "$1" != -h && "$1" !=
     *) pre+=("$1"); shift ;;
   esac
 done
+# A profile file holds its options, then "--" and its command, if it has one.
+# After the profile name, "-- COMMAND [ARGS]..." runs that command instead;
+# other arguments are added to the profile's command (or the shell).
 if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
   [ -f "$profiles/$1" ] || die "unknown profile: $1 (see $profiles)"
   mapfile -t pargs < "$profiles/$1"
-  set -- "${pre[@]+"${pre[@]}"}" "${pargs[@]}" "${@:2}"
+  popts=("${pargs[@]}") pcmd=()
+  for i in "${!pargs[@]}"; do
+    if [ "${pargs[i]}" = -- ]; then
+      popts=("${pargs[@]:0:i}") pcmd=("${pargs[@]:i+1}")
+      break
+    fi
+  done
+  shift
+  if [ "${1:-}" = -- ]; then
+    shift
+    pcmd=("$@")
+  else
+    [ ${#pcmd[@]} -gt 0 ] || [ $# -eq 0 ] || pcmd=("${SHELL:-sh}")
+    pcmd+=("$@")
+  fi
+  set -- "${pre[@]+"${pre[@]}"}" "${popts[@]+"${popts[@]}"}" -- "${pcmd[@]+"${pcmd[@]}"}"
 else
   set -- "${pre[@]+"${pre[@]}"}" "$@"
 fi
@@ -90,7 +110,6 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$claude_token" = 0 ] || [ -n "$name" ] || die "--claude-token needs --name"
-[ ${#cmd[@]} -gt 0 ] || [ "$claude_token" = 1 ] || { usage >&2; exit 1; }
 [ -z "$name" ] || [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid name: $name"
 [ -z "$umask" ] || [[ "$umask" =~ ^[0-7]{3,4}$ ]] || die "invalid umask: $umask"
 
@@ -133,6 +152,8 @@ if [ "$claude_token" = 1 ]; then
   echo "Saved in $tokenfile"
   [ ${#cmd[@]} -gt 0 ] || exit 0
 fi
+# No command: your shell
+[ ${#cmd[@]} -gt 0 ] || cmd=("${SHELL:-/bin/sh}")
 
 searchpath=$(IFS=:; echo "${paths[*]+${paths[*]}}")
 exe=$(PATH="${searchpath:+$searchpath:}$PATH" type -P -- "${cmd[0]}") || die "command not found: ${cmd[0]}"
