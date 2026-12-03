@@ -117,9 +117,10 @@ let
     description = ''
       Answer mDNS (multicast DNS, `name.local`) on this interface with systemd-resolved, so
       Macs and others on it find this router by name and see the services it advertises in
-      `/etc/systemd/dnssd/*.dnssd` files (e.g. a Samba share for Time Machine). mDNS does not
-      cross subnets, so turn it on for each one that should see them. Never on the WAN. Do
-      not also enable Avahi: both want UDP port 5353.
+      `/etc/systemd/dnssd/*.dnssd` files (e.g. a Samba share for Time Machine). Over mDNS,
+      `hostname.local` resolves only to this interface's own addresses. mDNS does not cross
+      subnets, so turn it on for each one that should see them. Never on the WAN. Do not
+      also enable Avahi: both want UDP port 5353.
     '';
   };
 
@@ -756,6 +757,14 @@ in
             ));
         }
     );
+
+    # resolved answers its own host name from every address the router has: the WAN, the
+    # netns links, every subnet. A client asking the DNS server for hostname.local (`host`
+    # does, and so does any client without mDNS) would get them all and could pick the WAN
+    # address. With this off, hostname and hostname.lan come from the hosts file (the bridge
+    # address, see networking.hosts below) and hostname.local only from mDNS, where each
+    # link answers with its own addresses.
+    systemd.services.systemd-resolved.environment.SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME = "0";
 
     systemd.services.systemd-networkd.serviceConfig = mkIf cfg.debug {
       Environment = "SYSTEMD_LOG_LEVEL=debug";

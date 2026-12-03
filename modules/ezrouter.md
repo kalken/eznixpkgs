@@ -92,6 +92,7 @@ bridge.ports.enp5s0.tagged = [ 4 ];             # VLAN 4 is carried through to a
 | `bridge.enableDHCPv6` | bool | `true` | Enable DHCPv6 Prefix Delegation on bridge |
 | `bridge.enableDNS` | bool | `true` | Advertise router as DNS server via DHCP on bridge |
 | `bridge.forceLocalDNS` | bool | `false` | Send DNS from bridge clients that use another server to the router anyway, see [DNS Configuration](#-dns-configuration) |
+| `bridge.enableMDNS` | bool | `false` | Answer mDNS (`hostname.local`) and advertise `/etc/systemd/dnssd/*.dnssd` services on the bridge, see [mDNS](#-mdns) |
 | `bridge.staticLeases` | list of submodule | `[]` | Clients that always get the same DHCPv4 address. See [Static Leases](#-static-leases) below. |
 | `bridge.dhcpOptions` | list of str | `[]` | Further DHCPv4 options to send, each as `number:type:value` (systemd-networkd's `SendOption=`), e.g. `"44:ipv4address:192.168.1.1"` for a WINS server |
 
@@ -110,6 +111,7 @@ bridge.ports.enp5s0.tagged = [ 4 ];             # VLAN 4 is carried through to a
 | `vlan.<name>.enableDHCPv6` | bool | `true` | Enable DHCPv6 Prefix Delegation + RA on this VLAN. |
 | `vlan.<name>.enableDNS` | bool | `true` | Advertise router as DNS server via DHCP on this VLAN. |
 | `vlan.<name>.forceLocalDNS` | bool | `false` | Send DNS from clients on this VLAN that use another server to the router anyway, see [DNS Configuration](#-dns-configuration). |
+| `vlan.<name>.enableMDNS` | bool | `false` | Answer mDNS and advertise `.dnssd` services on this VLAN, see [mDNS](#-mdns). |
 | `vlan.<name>.staticLeases` | list of submodule | `[]` | Clients that always get the same DHCPv4 address on this VLAN. See [Static Leases](#-static-leases) below. |
 | `vlan.<name>.dhcpOptions` | list of str | `[]` | Further DHCPv4 options to send on this VLAN, as for the bridge |
 | `vlan.<name>.allowedTCPPorts` | list of port | `[]` | TCP ports on the router itself that clients on this VLAN may connect to. Added to `vlanFirewallPorts.allowedTCPPorts`. Does not affect routed traffic. |
@@ -230,6 +232,16 @@ wan.forwardPorts = [
   - Plain DNS over IPv6 to other servers is rejected, so clients fall back to IPv4 (the router only answers DNS on IPv4)
   - DNS over HTTPS is not blocked
   - Clients that [eznetns](eznetns.md) routes through a netns (`route.interfaces`, `route.macs`) are left alone, their DNS goes out through the netns
+
+## 📣 mDNS
+
+- `enableMDNS` on the bridge or a VLAN turns on systemd-resolved's mDNS responder there (off by default, never on the WAN); UDP 5353 is opened on that interface
+- Over mDNS, `hostname.local` resolves only to that interface's own addresses (e.g. on the bridge: its IPv4 address plus its IPv6 addresses)
+- Services in `/etc/systemd/dnssd/*.dnssd` (e.g. Samba, Time Machine) are advertised on every interface with `enableMDNS`
+- The router's DNS server does not make up an answer for its own name (`SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME=0`). Otherwise resolved would answer `hostname.local` asked over plain DNS (`host`, or clients without mDNS) with every address the router has, the WAN included. `hostname` and `hostname.<domain>` come from the hosts file (the bridge address)
+- Asked over plain DNS, `hostname.local` gets the addresses of every link where resolved does mDNS, not only the asking client's subnet. resolved cannot tell which interface a DNS query came in on. Links that systemd-networkd does not manage also do mDNS once it is on globally; [eznetns](eznetns.md) switches it off on its `ve-*` links
+- Test from a client with `dns-sd -G v4v6 hostname.local` (macOS) or `avahi-resolve -n hostname.local` (Linux). `host` asks the DNS server, not mDNS
+- Do not also enable Avahi on the router: both want UDP 5353
 
 ## 🛠️ Troubleshooting
 
