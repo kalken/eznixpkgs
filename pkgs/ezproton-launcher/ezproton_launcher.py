@@ -703,20 +703,28 @@ def run_logged(ui, prefix, args):
     clear_logs(prefix)
     env = dict(os.environ, PROTON_LOG="1")
     with open(prefix.dir / "umu.log", "wb") as out:
-        subprocess.run([str(write_launch_script(prefix)), *args], env=env, stdout=out, stderr=subprocess.STDOUT, check=False)
+        code = subprocess.run([str(write_launch_script(prefix)), *args], env=env, stdout=out,
+                              stderr=subprocess.STDOUT, check=False).returncode
     try:
         cmd_log(ui, prefix.name)
     except Abort as e:
         ui.error(str(e))
+    return code
 
 
 def run_in_prefix(ui, prefix, exe, log=False):
     """Run a program, such as an installer, in a prefix and wait for it. With log, with
-    umu's output and a Proton log, shown when it ends."""
+    umu's output and a Proton log, shown when it ends. When it fails, the user chooses whether
+    to carry on, as some installers fail on success too (3010 asks for a restart)."""
     if log:
-        run_logged(ui, prefix, [exe])
+        code = run_logged(ui, prefix, [exe])
     else:
-        subprocess.run([str(write_launch_script(prefix)), exe], check=False)
+        code = subprocess.run([str(write_launch_script(prefix)), exe], check=False).returncode
+    if code == 0:
+        return
+    hint = "" if log else " Run it again with log to see why."
+    if not ui.ask_yesno(f"{os.path.basename(exe)} failed (exit code {code}).{hint} Carry on anyway?"):
+        raise Cancelled()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1664,8 +1672,10 @@ def cmd_add(ui, mode=None, file=None):
         raise Abort("empty prefix name")
     prefix = Prefix(name)
     # A prefix that exists gets the program added, also one that has no start menu entries now.
-    # One whose installer ran but whose program was never picked carries on below instead.
-    if prefix.exists() and (prefix.exe or not (prefix.dir / ".installed").exists() or mode == "installed"):
+    # One where this same installer ran but whose program was never picked carries on below instead.
+    marker = prefix.dir / ".installed"
+    resume = mode == "install" and not prefix.exe and marker.exists() and marker.read_text().strip() == file
+    if prefix.exists() and not resume:
         if mode == "install":
             install_in_prefix(ui, prefix, file, log)
         else:
@@ -1702,10 +1712,11 @@ def cmd_add(ui, mode=None, file=None):
             exe = real_file(exe)
             apply_category(prefix, category)
     else:
-        # A prefix that was installed but never got its exe picked skips the installer
-        if not (prefix.dir / ".installed").exists():
+        # A prefix where this installer ran but that never got its exe picked skips the installer.
+        # The marker holds the installer, so another one still runs.
+        if not resume:
             run_in_prefix(ui, prefix, file, log)
-            (prefix.dir / ".installed").touch()
+            marker.write_text(file + "\n")
         # The shortcuts the installer made tell which files are the program and its helpers
         rows = shortcut_programs(prefix.wine)
         picks = ui.pick_shortcuts(rows, None, dict((e, n) for n, e in rows), category=prefix.category)
