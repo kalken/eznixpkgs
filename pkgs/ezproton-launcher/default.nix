@@ -6,6 +6,7 @@
   qt6,
   makeWrapper,
   umu-launcher,
+  ezproton,
   fzf,
   icoutils,
   desktop-file-utils,
@@ -47,6 +48,7 @@ stdenvNoCC.mkDerivation {
       --prefix PATH : ${
         lib.makeBinPath [
           umu-launcher
+          ezproton
           fzf
           icoutils
           desktop-file-utils

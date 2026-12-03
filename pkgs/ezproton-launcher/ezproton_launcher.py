@@ -139,6 +139,40 @@ def proton_versions():
         return []
 
 
+# Names umu downloads by itself: the newest GE-Proton or UMU-Proton, or a GE-Proton release
+UMU_NAMES = re.compile(r"GE-Proton|GE-Latest|UMU-Latest|UMU-Proton|GE-Proton\d+-\d+")
+
+
+def proton_problem(version):
+    """Why a Proton version can't run programs, or None when it can. Empty: umu downloads its own."""
+    if not version:
+        return None
+    if "/" in version:
+        return None if os.path.isdir(version) else f"Proton not found: {version}"
+    if (TOOLS / version).is_dir() or UMU_NAMES.fullmatch(version):
+        return None
+    return (f"Proton {version} is not installed in ~/{TOOLS.relative_to(HOME)}. Download it, "
+            "or choose another Proton version.")
+
+
+# What ezproton installs: the newest of each kind under a fixed name, or a release under its tag
+EZPROTON_KINDS = [("GE-Proton", "ge", "GE-Proton-Latest"), ("CachyOS Proton", "cachyos", "Proton-CachyOS-Latest")]
+
+
+def installed_tag(name):
+    """The release in a Proton folder ezproton made (it notes it), or None when there is none."""
+    try:
+        return (TOOLS / name / ".ezproton-version").read_text().strip() or None
+    except OSError:
+        return None
+
+
+def require_proton(version):
+    problem = proton_problem(version)
+    if problem:
+        raise Abort(problem)
+
+
 # ---------------------------------------------------------------------------------------------
 # Prefixes: one folder each, with config, links, the Wine prefix in prefix/, icons and the launch script
 
@@ -887,7 +921,7 @@ class QtUI(TermUI):
         QtCore, QtGui, QtWidgets = qt()
         lab = QtWidgets.QLabel(text)
         lab.setWordWrap(True)
-        lab.setMinimumHeight(lab.heightForWidth(width - 40))
+        lab.setMinimumHeight(max(0, lab.heightForWidth(width - 40)))
         return lab
 
     def buttons(self, dlg, layout, specs, left=1):
@@ -1013,7 +1047,7 @@ class QtUI(TermUI):
         versions = proton_versions()
         current = default("PROTONPATH")
         proton = None
-        if versions:
+        if versions or current:
             proton = QtWidgets.QComboBox()
             proton.addItems(versions + ([current] if current and current not in versions else []))
             if current:
@@ -1032,6 +1066,59 @@ class QtUI(TermUI):
             ("Install", "Run this installer in a new prefix, then choose the program's exe", 1),
         ])
         made["Install" if guess == "install" else "Add"].setDefault(True)
+
+        # Install and Add are greyed out while the Proton the prefix would run with can't run anything:
+        # the one chosen here for a new prefix, the prefix's own for one that exists
+        problem_label = self.label("", width)
+        problem_label.setStyleSheet("color: #d03030")
+        layout.insertWidget(layout.count() - 1, problem_label)
+        # The Proton window, to download the missing one or another, then the list is read again
+        fix_line = QtWidgets.QHBoxLayout()
+        fix_button = QtWidgets.QPushButton("Download Proton...")
+        fix_button.setAutoDefault(False)
+        fix_button.setToolTip("Choose a Proton version to download with ezproton")
+        fix_line.addWidget(fix_button)
+        fix_line.addStretch(1)
+        layout.insertLayout(layout.count() - 1, fix_line)
+        wanted = {"version": None}
+
+        def open_proton():
+            self.proton_window(wanted["version"])
+            if proton:
+                chosen = proton.currentText()
+                names = proton_versions()
+                proton.blockSignals(True)
+                proton.clear()
+                proton.addItems(names + ([chosen] if chosen and chosen not in names else []))
+                proton.setCurrentText(chosen)
+                proton.blockSignals(False)
+            check_proton()
+
+        fix_button.clicked.connect(open_proton)
+
+        def check_proton(_=None):
+            name = clean_name(prefix_box.currentText())
+            try:
+                existing = Prefix(name) if name else None
+            except Abort:
+                existing = None
+            if existing and existing.exists():
+                version = existing.setting("PROTONPATH")
+            else:
+                version = proton.currentText() if proton else current
+            problem = proton_problem(version)
+            problem_label.setText(problem or "")
+            problem_label.setMinimumHeight(max(0, problem_label.heightForWidth(width - 40)) if problem else 0)
+            problem_label.setVisible(bool(problem))
+            wanted["version"] = version
+            fix_button.setVisible(bool(problem) and bool(shutil.which("ezproton")))
+            for button in ("Install", "Add"):
+                made[button].setEnabled(not problem)
+
+        prefix_box.currentTextChanged.connect(check_proton)
+        if proton:
+            proton.currentTextChanged.connect(check_proton)
+        check_proton()
         code = dlg.exec()
         if code not in (1, 2):
             raise Cancelled()
@@ -1466,6 +1553,117 @@ class QtUI(TermUI):
         made["OK"].setDefault(True)
         return prefix if dlg.exec() else None
 
+    def proton_window(self, wanted=None):
+        """Download Proton versions with ezproton: the newest of a kind, under a name that stays the
+        same, or a release of your choice under its own name. wanted, such as Proton-CachyOS-Latest,
+        is chosen when the window opens."""
+        QtCore, QtGui, QtWidgets = qt()
+        if not shutil.which("ezproton"):
+            raise Abort("ezproton is not installed")
+        width = 520
+        dlg, layout = self.dialog(f"{APP}: Proton", width)
+        layout.addWidget(self.label(f"Proton versions go in ~/{TOOLS.relative_to(HOME)}. Latest keeps its name when it is "
+                                    "updated, so prefixes that use it never need changing.", width))
+        kind = QtWidgets.QComboBox()
+        kind.addItems([label for label, _, _ in EZPROTON_KINDS])
+        layout.addWidget(kind)
+        releases = QtWidgets.QListWidget()
+        releases.setMinimumHeight(300)
+        layout.addWidget(releases)
+        status = self.label("", width)
+        layout.addWidget(status)
+        work = QtCore.QProcess(dlg)
+        work.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        job = {"what": None, "tags": {}}
+
+        def chosen_kind():
+            return EZPROTON_KINDS[kind.currentIndex()]
+
+        def fill():
+            """The list from what is known: Latest first, then the releases, the installed ones marked."""
+            _, variant, latest = chosen_kind()
+            releases.clear()
+            tag = installed_tag(latest)
+            item = QtWidgets.QListWidgetItem(f"{latest}  (installed: {tag})" if tag else
+                                             f"{latest}  (newest release, kept up to date)")
+            item.setData(QtCore.Qt.UserRole, latest)
+            releases.addItem(item)
+            for name in job["tags"].get(variant, []):
+                here = (TOOLS / name / "proton").is_file()
+                item = QtWidgets.QListWidgetItem(f"{name}  (installed)" if here else name)
+                item.setData(QtCore.Qt.UserRole, name)
+                releases.addItem(item)
+            releases.setCurrentRow(0)
+
+        def busy(on, text=""):
+            for widget in (kind, releases, made["Install"]):
+                widget.setEnabled(not on)
+            status.setText(text)
+
+        def start(what, args, text):
+            job["what"] = what
+            busy(True, text)
+            work.start("ezproton", args)
+
+        def list_releases():
+            _, variant, _ = chosen_kind()
+            fill()
+            if variant not in job["tags"]:
+                start(("list", variant), ["--list", "--variant", variant], "Reading the releases...")
+
+        def install():
+            item = releases.currentItem()
+            if not item:
+                return
+            name = item.data(QtCore.Qt.UserRole)
+            _, variant, latest = chosen_kind()
+            args = ["--latest", "--variant", variant] if name == latest else ["--variant", variant, "--release", name]
+            start(("install", name), args, f"Downloading and installing {name}. This takes a few minutes...")
+
+        def done(code=0, exit_status=None):
+            output = bytes(work.readAll()).decode(errors="replace")
+            what, job["what"] = job["what"], None
+            busy(False)
+            failed = code != 0 or exit_status == QtCore.QProcess.CrashExit
+            if what[0] == "list":
+                if failed:
+                    status.setText("Could not read the releases (no network?). Latest can still be installed.")
+                else:
+                    job["tags"][what[1]] = [line.strip() for line in output.splitlines()
+                                            if line.startswith("  ") and line.strip()]
+                    fill()
+                return
+            fill()
+            if failed or proton_problem(what[1]):
+                self.error(f"Could not install {what[1]}.\n\n{output.strip()[-1500:]}")
+            else:
+                status.setText(f"Installed {what[1]}.")
+
+        def failed_to_start(error):
+            if error == QtCore.QProcess.FailedToStart:
+                job["what"] = None
+                busy(False, "Could not start ezproton.")
+
+        work.finished.connect(done)
+        work.errorOccurred.connect(failed_to_start)
+        kind.currentIndexChanged.connect(lambda _: list_releases())
+        releases.itemDoubleClicked.connect(lambda _: install())
+        made = self.buttons(dlg, layout, [
+            ("Close", None, 0),
+            ("Install", "Download and install the chosen version", install),
+        ])
+        made["Install"].setDefault(True)
+        if wanted:
+            for i, (_, _, latest) in enumerate(EZPROTON_KINDS):
+                if wanted == latest:
+                    kind.setCurrentIndex(i)
+        list_releases()
+        dlg.exec()
+        # Closing the window stops a download; the next ezproton run finishes it
+        if work.state() != QtCore.QProcess.NotRunning:
+            work.kill()
+            work.waitForFinished()
+
     def manager(self):
         """One window with the prefixes. Add makes a new one. A double-click (or Enter) opens a
         prefix's settings, where everything else is; its right-click menu has Settings, Use
@@ -1587,6 +1785,12 @@ class QtUI(TermUI):
 
         add = act(lambda: cmd_add(self), needs_name=False)
 
+        def run_proton():
+            try:
+                self.proton_window()
+            except Abort as e:
+                self.error(str(e))
+
 
         def context_menu(pos):
             item = table.itemAt(pos)
@@ -1612,6 +1816,7 @@ class QtUI(TermUI):
         table.customContextMenuRequested.connect(context_menu)
         self.buttons(dlg, layout, [
             ("Close", None, 0),
+            ("Proton", "Download Proton versions with ezproton", lambda: run_proton()),
             ("Add", "New prefix. Install a program or add one that is on the disk", add),
         ])
         # Enter on the chosen prefix opens its settings, like a double-click
@@ -1685,6 +1890,7 @@ def cmd_add(ui, mode=None, file=None):
 
     # Without the dialog above the version is asked on its own
     version = answer["version"] if asked else ui.ask_proton(default("PROTONPATH"))
+    require_proton(version or default("PROTONPATH"))
     prefix.wine.mkdir(parents=True, exist_ok=True)
     prefix.config.touch()
     write_launch_script(prefix)
@@ -1736,6 +1942,7 @@ def cmd_add(ui, mode=None, file=None):
 
 def install_in_prefix(ui, prefix, installer, log=False):
     """Run an installer in a prefix that exists, then offer the new shortcuts."""
+    require_proton(prefix.setting("PROTONPATH"))
     before = {e for _, e in shortcut_programs(prefix.wine)}
     run_in_prefix(ui, prefix, installer, log)
     after = [e for _, e in shortcut_programs(prefix.wine)]
@@ -1749,6 +1956,7 @@ def install_in_prefix(ui, prefix, installer, log=False):
 
 def add_to_prefix(ui, prefix, exe):
     """A program that is on the disk becomes another start menu entry of a prefix."""
+    require_proton(prefix.setting("PROTONPATH"))
     links = prefix.links()
     if exe == prefix.exe or exe in (e for _, e, _ in links):
         raise Abort(f"already in the start menu: {os.path.basename(exe)}")
@@ -2158,6 +2366,12 @@ def cmd_list():
         print(f"{name} (running)" if name in running else name)
 
 
+def cmd_proton(ui):
+    if not ui.gui:
+        raise Abort("the window needs a graphical session; in a terminal, run ezproton")
+    ui.proton_window()
+
+
 def cmd_gui(ui):
     if not ui.gui:
         raise Abort("the window needs a graphical session")
@@ -2167,6 +2381,7 @@ def cmd_gui(ui):
 USAGE = f"""Usage: {APP} <command>
 
   gui                       open a window with the prefixes
+  proton                    open a window to download Proton versions (with ezproton)
   --version                 print the version
   add [file.exe]            add a program: an installer is run in a new prefix, a program that
                             is already installed is added as it is. It asks which.
@@ -2213,6 +2428,7 @@ def main(argv):
 
     commands = {
         "gui": lambda: cmd_gui(ui),
+        "proton": lambda: cmd_proton(ui),
         "add": lambda: (cmd_add(ui, args[0][2:], arg(1)) if arg(0) in ("--install", "--installed")
                         else cmd_add(ui, None, arg(0))),
         "install-in": lambda: cmd_install_in(ui, arg(0)),
