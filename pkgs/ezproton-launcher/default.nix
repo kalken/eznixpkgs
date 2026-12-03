@@ -37,6 +37,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm644 $src $out/share/ezproton-launcher/ezproton_launcher.py
+    substituteInPlace $out/share/ezproton-launcher/ezproton_launcher.py --replace-fail @version@ "$version"
     runHook postInstall
   '';
 

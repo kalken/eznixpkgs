@@ -21,6 +21,8 @@ from datetime import date
 from pathlib import Path
 
 APP = "ezproton-launcher"
+# Filled in by the Nix package: the hash of the package folder
+VERSION = "@version@"
 HOME = Path.home()
 DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
@@ -2165,6 +2167,7 @@ def cmd_gui(ui):
 USAGE = f"""Usage: {APP} <command>
 
   gui                       open a window with the prefixes
+  --version                 print the version
   add [file.exe]            add a program: an installer is run in a new prefix, a program that
                             is already installed is added as it is. It asks which.
   add --install [file]      treat the file as an installer
@@ -2200,6 +2203,9 @@ A prefix's config has only what differs from them, so changed defaults apply to 
 
 def main(argv):
     cmd, args = (argv[0], argv[1:]) if argv else ("", [])
+    if cmd in ("--version", "version"):
+        print(f"{APP} {VERSION}")
+        return 0
     ui = QtUI() if gui_available() else TermUI()
 
     def arg(i):
