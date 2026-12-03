@@ -141,9 +141,10 @@ let
       Make each client that gets a DHCPv4 lease on this interface resolvable by the name it
       sends with its request, through the router's DNS server: `name.<domain>` on the bridge
       (e.g. `phone.lan`), `name.<vlan>.<domain>` on a VLAN (e.g. `printer.iot.lan`), so the
-      same name on two VLANs does not mix (systemd-networkd's `LocalLeaseDomain=`, needs systemd 259 or newer, and
-      `domain`). Clients that send no name get none. Names in the hosts file (this router,
-      static leases with a `name`) come first, so a client cannot take one of those.
+      same name on two VLANs does not mix. Uses systemd-networkd's `LocalLeaseDomain=`, needs
+      systemd 259 or newer and `domain`. Clients that send no name get none. Names in the
+      hosts file (this router, static leases with a `name`) come first, so a client cannot
+      take one of those.
     '';
   };
 
