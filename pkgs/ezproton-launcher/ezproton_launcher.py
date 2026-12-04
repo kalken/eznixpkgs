@@ -63,10 +63,10 @@ CATEGORIES = [
 ]
 
 # Keys that belong to one prefix, never taken from the defaults
-PER_PREFIX = {"LAUNCHER_EXE", "LAUNCHER_TITLE", "LAUNCHER_CATEGORY"}
+PER_PREFIX = {"LAUNCHER_EXE", "LAUNCHER_TITLE", "LAUNCHER_CATEGORY", "LAUNCHER_SAVES"}
 
 # Keys with a field of their own in the settings window, not shown as custom variables
-MANAGED = {"LAUNCHER_EXE", "LAUNCHER_TITLE", "PROTONPATH", "LAUNCHER_CATEGORY"} | {k[0] for k in KNOWN}
+MANAGED = {"LAUNCHER_EXE", "LAUNCHER_TITLE", "PROTONPATH", "LAUNCHER_CATEGORY", "LAUNCHER_SAVES"} | {k[0] for k in KNOWN}
 
 EXE_FILTER = "Windows programs (*.exe *.EXE);;All files (*)"
 ZIP_FILTER = "Save backups (*.zip);;All files (*)"
@@ -408,7 +408,7 @@ def stem(path):
 
 def program_name(exe):
     """A start menu name made from a file name: underscores are spaces and each word starts with a
-    capital, so hollow_knight.exe is Hollow Knight. The rest of each word stays as it is."""
+    capital, so my_game.exe is My Game. The rest of each word stays as it is."""
     words = [w for w in stem(exe).split("_") for w in w.split() if w]
     return " ".join(w[:1].upper() + w[1:] for w in words) or stem(exe)
 
@@ -850,6 +850,16 @@ class TermUI:
     def ask_proton(self, current):
         return None
 
+    def pick_winetricks(self, name):
+        """The winetricks verbs to install in a prefix, typed in."""
+        return self.ask_text(f"Winetricks verbs to install in {name}, separated by spaces (vcrun2022 is the Visual C++ "
+                             "runtime, dotnet48 .NET 4.8).", "vcrun2022").split()
+
+    def run_progress(self, title, done, cmd, prefix):
+        """Run a command that takes a while, with its output in the terminal. Returns its exit code."""
+        print(f"{APP}: {title}...")
+        return subprocess.run(cmd, check=False).returncode
+
     def pick_prefix(self, names, prompt):
         if not names:
             raise Abort("no prefixes to choose from")
@@ -1174,6 +1184,197 @@ class QtUI(TermUI):
             raise Cancelled()
         return box.currentText()
 
+    def winetricks_window(self, prefix, catalog):
+        """Winetricks' packages with a search box. Ticking one installs it at once, with the progress
+        window. Installed ones are ticked and stay so: winetricks cannot remove what it installed."""
+        QtCore, QtGui, QtWidgets = qt()
+        # Settings (win10, graphics=wayland, ...) are not installs: they would all end up ticked
+        catalog = [row for row in catalog if row[1] != "settings"]
+        width = 760
+        dlg, layout = self.dialog(f"{APP}: winetricks in {prefix.name}", width)
+        line = QtWidgets.QHBoxLayout()
+        search = QtWidgets.QLineEdit()
+        search.setPlaceholderText("Search, such as vcrun, dotnet, d3dx9 or font")
+        search.setClearButtonEnabled(True)
+        line.addWidget(search, 1)
+        category = QtWidgets.QComboBox()
+        category.addItems(["All"] + sorted({c for _, c, _ in catalog}))
+        category.setCurrentText("dlls")
+        line.addWidget(category)
+        layout.addLayout(line)
+        tree = QtWidgets.QTreeWidget()
+        tree.setHeaderLabels(["Name", "Description", "Category"])
+        tree.setRootIsDecorated(False)
+        tree.setUniformRowHeights(True)
+        tree.setMinimumHeight(420)
+        items = []
+        for verb, cat, title in catalog:
+            item = QtWidgets.QTreeWidgetItem([verb, title, cat])
+            item.setToolTip(1, title)
+            items.append(item)
+        tree.addTopLevelItems(items)
+        tree.sortItems(0, QtCore.Qt.AscendingOrder)
+        # The description takes the room the name and category leave, so nothing scrolls sideways; a long
+        # one is cut, with all of it in its tooltip. What ticking does is in the name's tooltip.
+        header = tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
+        tree.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        layout.addWidget(tree)
+
+        def show_installed():
+            """Tick and lock what the prefix has, from winetricks' log."""
+            installed = winetricks_installed(prefix)
+            tree.blockSignals(True)
+            for item in items:
+                if item.text(0) in installed:
+                    item.setFlags(item.flags() & ~QtCore.Qt.ItemIsUserCheckable)
+                    item.setCheckState(0, QtCore.Qt.Checked)
+                    item.setToolTip(0, "Installed. Winetricks cannot remove it")
+                else:
+                    item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+                    item.setCheckState(0, QtCore.Qt.Unchecked)
+                    item.setToolTip(0, "Tick to install")
+            tree.blockSignals(False)
+
+        def refilter(_=None):
+            words = search.text().lower().split()
+            cat = category.currentText()
+            for item in items:
+                text = f"{item.text(0)} {item.text(1)}".lower()
+                item.setHidden(not (cat in ("All", item.text(2)) and all(w in text for w in words)))
+
+        def install(item):
+            verb = item.text(0)
+            code = self.run_progress(f"Installing {verb} in {prefix.name}", f"Installed {verb} in {prefix.name}.",
+                                     [str(write_launch_script(prefix)), "winetricks", "-q", verb], prefix)
+            # Packages it needed are in the log too
+            show_installed()
+            if code != 0:
+                tree.blockSignals(True)
+                item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+                item.setCheckState(0, QtCore.Qt.Unchecked)
+                tree.blockSignals(False)
+
+        def changed(item, column):
+            if column == 0 and item.checkState(0) == QtCore.Qt.Checked:
+                # After the click is done, not inside Qt's signal
+                QtCore.QTimer.singleShot(0, lambda: install(item))
+
+        def double_clicked(item, _column):
+            # A double-click anywhere on a row ticks it, as long as it is not installed
+            if item.flags() & QtCore.Qt.ItemIsUserCheckable and item.checkState(0) != QtCore.Qt.Checked:
+                item.setCheckState(0, QtCore.Qt.Checked)
+
+        # Typing a search looks in every category
+        search.textEdited.connect(lambda _: category.setCurrentText("All"))
+        search.textChanged.connect(refilter)
+        category.currentTextChanged.connect(refilter)
+        tree.itemChanged.connect(changed)
+        tree.itemDoubleClicked.connect(double_clicked)
+        show_installed()
+        refilter()
+        self.buttons(dlg, layout, [("Close", None, 0)])
+        search.setFocus()
+        dlg.exec()
+
+    def run_progress(self, title, done, cmd, prefix):
+        """Run a command that takes a while in a window with a busy bar and its output as it comes. Stop
+        (or closing the window) ends it and what it started in the prefix; then it returns None. When it
+        ends by itself, the window says how and stays open until Close; then it returns the exit code."""
+        QtCore, QtGui, QtWidgets = qt()
+        import threading
+
+        width = 640
+        dlg, layout = self.dialog(f"{APP}: {prefix.name}", width)
+        status = self.label(f"{title}...", width)
+        layout.addWidget(status)
+        bar = QtWidgets.QProgressBar()
+        # No way to know how far along it is, so the bar just moves
+        bar.setRange(0, 0)
+        bar.setTextVisible(False)
+        layout.addWidget(bar)
+        output = QtWidgets.QPlainTextEdit()
+        output.setReadOnly(True)
+        output.setMaximumBlockCount(5000)
+        output.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        output.setMinimumHeight(260)
+        layout.addWidget(output)
+        made = self.buttons(dlg, layout, [("Stop", "Stop it, and what it started in the prefix", 0)])
+        button = made["Stop"]
+
+        # A session of its own, so Stop reaches the launch script, umu and what they started
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        chunks = []
+        lock = threading.Lock()
+
+        def read():
+            for chunk in iter(lambda: proc.stdout.read1(4096), b""):
+                with lock:
+                    chunks.append(chunk)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        state = {"code": None}
+
+        def poll():
+            with lock:
+                text = b"".join(chunks).decode("utf-8", "replace")
+                chunks.clear()
+            if text:
+                # Download progress redraws its line with \r; show the line as it ends up
+                for line in text.replace("\r\n", "\n").split("\n"):
+                    if line.strip():
+                        output.appendPlainText(line.rsplit("\r", 1)[-1])
+            if proc.poll() is None:
+                return
+            timer.stop()
+            reader.join(1)
+            state["code"] = proc.returncode
+            bar.setRange(0, 1)
+            bar.setValue(1)
+            if proc.returncode == 0:
+                status.setText(done)
+            else:
+                status.setText(f"{title} failed (exit code {proc.returncode}). The output below says why.")
+                status.setStyleSheet("color: #d03030")
+            button.setText("Close")
+            button.setToolTip("")
+            button.setDefault(True)
+            button.setFocus()
+
+        timer = QtCore.QTimer(dlg)
+        timer.timeout.connect(poll)
+        timer.start(150)
+        dlg.exec()
+        if state["code"] is not None:
+            return state["code"]
+        # Stopped, or the window closed while it ran
+        timer.stop()
+        with self.busy():
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            # Wine's server and programs leave the session, so they are found by their prefix
+            pids = prefix.pids()
+            if pids:
+                signal_all(pids, signal.SIGTERM)
+                time.sleep(2)
+                signal_all(prefix.pids(), signal.SIGKILL)
+        return None
+
     def pick_prefix(self, names, prompt):
         if not names:
             raise Abort("no prefixes to choose from")
@@ -1404,7 +1605,10 @@ class QtUI(TermUI):
         shortcuts_button = QtWidgets.QPushButton("Shortcuts")
         shortcuts_button.setToolTip("Which shortcuts of the prefix are in the start menu, their names and programs, "
                                     "and Add to put another program in")
-        for button in (reset_button, shortcuts_button):
+        winetricks_button = QtWidgets.QPushButton("Winetricks")
+        winetricks_button.setToolTip("Install runtimes and fixes in the prefix with winetricks, such as vcrun2022 "
+                                     "(Visual C++) or dotnet48, with the prefix's Proton")
+        for button in (reset_button, winetricks_button, shortcuts_button):
             button.setAutoDefault(False)
             top.addWidget(button)
         layout.addLayout(top)
@@ -1544,15 +1748,27 @@ class QtUI(TermUI):
                 dlg.done(0)
 
         shortcuts_button.clicked.connect(guarded(lambda: cmd_shortcuts(self, prefix.name)))
+        winetricks_button.clicked.connect(guarded(lambda: cmd_winetricks(self, prefix.name)))
 
-        # The saves, on a row of their own above the usual buttons
+        # A restore can change this prefix's settings too, so the window opens again with them
+        reopen = []
+
+        def restore():
+            cmd_restore(self, prefix.name)
+            reopen.append(True)
+            dlg.done(0)
+
+        # Backup and restore, on a row of their own above the usual buttons
         row = QtWidgets.QHBoxLayout()
-        row.addWidget(QtWidgets.QLabel("Saves:"))
+        row.addWidget(QtWidgets.QLabel("Backup:"))
         for label, tip, fn in [
-            ("Backup to zip", "Save the prefix's Windows user folder, where programs keep their saves, to a zip file",
+            ("Backup to zip", "Save the prefix's settings and saves to a zip file: the Windows user folder, ProgramData, "
+             "the registry, the settings and save folders in the program's folder, the extra folder below and the "
+             "settings in this window. Never the program itself",
              lambda: cmd_backup(self, prefix.name)),
-            ("Restore from zip", "Put a backup back into the prefix. Files in it replace the ones here, others stay",
-             lambda: cmd_restore(self, prefix.name)),
+            ("Restore from zip", "Put a backup back into the prefix, also one from another prefix with the same program. "
+             "Files in it replace the ones here, others stay",
+             restore),
             ("Import from prefix", "Copy the saves of a prefix made elsewhere (Heroic, Steam, Wine) into this one",
              lambda: cmd_import_saves(self, prefix.name)),
         ]:
@@ -1562,6 +1778,30 @@ class QtUI(TermUI):
             button.clicked.connect(guarded(fn))
             row.addWidget(button)
         row.addStretch(1)
+        layout.addLayout(row)
+        # One more folder for the backup, for a program that keeps its settings or saves somewhere the
+        # backup does not look. Saved with Save.
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Extra folder:"))
+        saves_dir = QtWidgets.QLineEdit(prefix.get("LAUNCHER_SAVES") or "")
+        saves_dir.setPlaceholderText("none needed for most programs")
+        saves_dir.setToolTip("A folder the backup also takes whole, for a program that keeps its settings or saves "
+                             "somewhere else. Folders named Saved, Save, Config, Settings and the like in the "
+                             "program's folder are backed up without it")
+        saves_dir.setClearButtonEnabled(True)
+        row.addWidget(saves_dir, 1)
+        choose_saves = QtWidgets.QPushButton("Choose...")
+        choose_saves.setAutoDefault(False)
+
+        def pick_saves():
+            start = saves_dir.text() or (os.path.dirname(prefix.exe) if prefix.exe else str(prefix.wine / "drive_c"))
+            try:
+                saves_dir.setText(self.ask_folder("Choose a folder for the backup to take", start))
+            except Cancelled:
+                pass
+
+        choose_saves.clicked.connect(pick_saves)
+        row.addWidget(choose_saves)
         layout.addLayout(row)
         # A gap above the window's own buttons, so Cancel and Save read as being for the whole window
         layout.addSpacing(16)
@@ -1594,11 +1834,14 @@ class QtUI(TermUI):
                     return False
             selected = {key for key, box in boxes.items() if box.isChecked()}
             apply_options(prefix, selected, custom.toPlainText())
+            prefix.set_keys({"LAUNCHER_SAVES": saves_dir.text().strip() or None})
             # Without a default version, the one first shown is only saved when it was set already
             if proton.currentText() and (standard_version or current or proton.currentText() != shown_version):
                 apply_proton(prefix, proton.currentText())
             if new != prefix.name:
                 prefix = cmd_rename(self, prefix.name, new) or prefix
+                # The folder moved with the prefix
+                saves_dir.setText(prefix.get("LAUNCHER_SAVES") or "")
                 dlg.setWindowTitle(f"{APP}: {prefix.name}")
             write_desktop(prefix)
             return True
@@ -1617,7 +1860,10 @@ class QtUI(TermUI):
         # Only something that runs can be stopped
         made["Stop"].setEnabled(prefix.running())
         made["OK"].setDefault(True)
-        return prefix if dlg.exec() else None
+        code = dlg.exec()
+        if reopen:
+            return self.settings(prefix)
+        return prefix if code else None
 
     def proton_window(self, wanted=None):
         """Download Proton versions with ezproton: the newest of a kind, under a name that stays the
@@ -2138,6 +2384,82 @@ def cmd_run(ui, name=None, args=()):
         os.execv(script, [script, *args])
 
 
+def winetricks_script(prefix):
+    """The winetricks that umu-run uses for the prefix: the one in its Proton's protonfixes. Else one on
+    the PATH or in any other Proton, for the list of packages only."""
+    version = prefix.setting("PROTONPATH") or ""
+    places = []
+    if version:
+        places.append(Path(version) if "/" in version else TOOLS / version)
+    places += sorted(TOOLS.glob("*")) + sorted((HOME / ".local/share/umu/compatibilitytools").glob("*"))
+    for place in places:
+        script = place / "protonfixes/winetricks"
+        if script.is_file():
+            return script
+    found = shutil.which("winetricks")
+    return Path(found) if found else None
+
+
+def winetricks_catalog(script):
+    """Every package winetricks knows, as (verb, category, title), from its w_metadata lines:
+    w_metadata vcrun2022 dlls \\ followed by title="..." among the continued lines."""
+    try:
+        lines = script.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    catalog = []
+    for i, line in enumerate(lines):
+        # Settings have values in their names, such as graphics=wayland
+        m = re.match(r"w_metadata\s+([\w.+=-]+)\s+(\w+)", line)
+        if not m:
+            continue
+        title = ""
+        j = i
+        while lines[j].rstrip().endswith("\\") and j + 1 < len(lines):
+            j += 1
+            t = re.match(r'\s*title="([^"]*)"', lines[j])
+            if t:
+                title = t.group(1)
+                break
+        catalog.append((m.group(1), m.group(2), title))
+    return catalog
+
+
+def winetricks_installed(prefix):
+    """The verbs winetricks has installed in the prefix, from the log it keeps there."""
+    try:
+        return set((prefix.wine / "winetricks.log").read_text(encoding="utf-8", errors="replace").split())
+    except OSError:
+        return set()
+
+
+def cmd_winetricks(ui, name=None, verbs=()):
+    """Install winetricks verbs (vcrun2022, dotnet48, d3dx9, ...) in a prefix, with the winetricks that
+    umu-run brings, so the prefix's Proton and settings apply. Without verbs it opens the package list,
+    where ticking one installs it, or asks for the names in a terminal or without a list."""
+    prefix = pick(ui, name)
+    verbs = list(verbs)
+    if not verbs:
+        script = winetricks_script(prefix) if ui.gui else None
+        catalog = winetricks_catalog(script) if script else []
+        if catalog:
+            ui.winetricks_window(prefix, catalog)
+            return
+        verbs = ui.pick_winetricks(prefix.name)
+    if not verbs:
+        raise Cancelled()
+    what = " ".join(verbs)
+    code = ui.run_progress(f"Installing {what} in {prefix.name}", f"Installed {what} in {prefix.name}.",
+                           [str(write_launch_script(prefix)), "winetricks", "-q", *verbs], prefix)
+    if code is None:
+        raise Cancelled()
+    # The window shows how it ended; the terminal gets a line
+    if not ui.gui:
+        if code != 0:
+            raise Abort(f"{what} failed in {prefix.name} (exit code {code}).")
+        ui.info(f"Installed {what} in {prefix.name}.")
+
+
 def cmd_settings(ui, name=None):
     prefix = pick(ui, name)
     if not ui.gui:
@@ -2352,58 +2674,195 @@ def user_folder(prefix):
     return prefix.wine / "drive_c/users/steamuser"
 
 
+# A backup has the prefix's settings and saves, never the program itself: the Windows user folder at the
+# top of the zip (as in backups from before), and under @-names the rest. Each part is copied whole.
+PROGRAMDATA_TAG = "@programdata"   # drive_c/ProgramData, settings for all users
+REGISTRY_TAG = "@registry"         # user.reg, the user's registry, where programs keep settings
+LAUNCHER_TAG = "@launcher"         # this prefix's Proton version and options, not its programs
+PROGRAM_TAG = "@program"           # settings and save folders in the program's own folder
+EXTRA_TAG = "@extra"               # the extra backup folder (LAUNCHER_SAVES)
+# Folders in a program's folder that hold its settings or saves, taken whole
+SETTINGS_DIRS = {"saved", "save", "saves", "savegames", "savedata", "config", "configs", "settings", "profiles",
+                 "userdata"}
+# Folders a program sits in below its own folder, such as Binaries/Win64 or platform/steam
+GENERIC_DIRS = {"bin", "bin32", "bin64", "binaries", "win32", "win64", "x64", "x86", "amd64", "platform",
+                "platforms", "steam", "epic", "gog", "retail", "release", "shipping", "client", "launcher"}
+
+
+def installed_folders(prefix):
+    """Where Windows says the prefix's programs are installed: InstallLocation of the uninstall entries
+    in the registry, as folders on the disk."""
+    try:
+        text = (prefix.wine / "system.reg").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    found = []
+    for value in re.findall(r'^"InstallLocation"="((?:[^"\\]|\\.)+)"', text, re.M):
+        value = value.replace("\\\\", "\\").rstrip("\\")
+        drive, _, rest = value.partition(":")
+        if len(drive) != 1 or not rest:
+            continue
+        # Wine's drives are links in dosdevices, c: to drive_c
+        folder = Path(os.path.realpath(prefix.wine / "dosdevices" / f"{drive.lower()}:")).joinpath(
+            *[part for part in rest.split("\\") if part])
+        if folder.is_dir():
+            found.append(folder)
+    return found
+
+
+def program_root(prefix):
+    """The program's own folder: where Windows says it is installed, when the main program is in there.
+    Otherwise the main program's folder, or above it past folders such as Binaries/Win64 or
+    platform/steam. Never drive_c or the home folder."""
+    if not prefix.exe:
+        return None
+    exe = Path(os.path.realpath(prefix.exe))
+    # The innermost install folder with the program in it, as one folder can hold others
+    holding = [f for f in installed_folders(prefix) if exe.is_relative_to(Path(os.path.realpath(f)))]
+    if holding:
+        return max(holding, key=lambda f: len(f.parts))
+    stop = {prefix.wine / "drive_c", prefix.wine, prefix.dir, HOME, Path("/")}
+    folder = Path(prefix.exe).parent
+    while folder.name.lower() in GENERIC_DIRS and folder.parent not in stop:
+        folder = folder.parent
+    return None if folder in stop else folder
+
+
+def program_settings(root):
+    """The settings and save folders in a program's folder, as paths below it."""
+    found = []
+    for dirpath, dirs, _ in os.walk(root):
+        keep = []
+        for d in sorted(dirs):
+            if os.path.islink(os.path.join(dirpath, d)):
+                continue
+            if d.lower() in SETTINGS_DIRS:
+                found.append(Path(dirpath, d).relative_to(root))
+            else:
+                keep.append(d)
+        dirs[:] = keep
+    return found
+
+
+def backup_parts(prefix):
+    """What a backup holds, as (name in the zip, file or folder)."""
+    parts = [("", user_folder(prefix)), (PROGRAMDATA_TAG, prefix.wine / "drive_c/ProgramData"),
+             (f"{REGISTRY_TAG}/user.reg", prefix.wine / "user.reg")]
+    root = program_root(prefix)
+    if root:
+        parts += [(f"{PROGRAM_TAG}/{rel.as_posix()}", root / rel) for rel in program_settings(root)]
+    extra = prefix.get("LAUNCHER_SAVES")
+    if extra:
+        parts.append((EXTRA_TAG, Path(extra)))
+    return [(name, path) for name, path in parts if path.exists()]
+
+
 def cmd_backup(ui, name=None, file=None):
-    """Save the Windows user's folder of a prefix, with the programs' saves, to a zip file. Links to
-    places outside the prefix are left out."""
+    """Save a prefix's settings and saves to a zip file: the Windows user folder, ProgramData, the
+    user's registry, the settings and save folders in the program's folder, the extra backup folder and
+    the prefix's own settings. Links to places outside them are left out."""
     prefix = pick(ui, name)
-    src = user_folder(prefix)
-    if not src.is_dir():
-        raise Abort(f"{prefix.name} has no saves yet. Start it once first.")
-    file = file or ui.ask_save(f"Back up the saves of {prefix.name}", HOME / f"{prefix.name}-saves-{date.today()}.zip")
+    parts = backup_parts(prefix)
+    if not parts:
+        raise Abort(f"{prefix.name} has nothing to back up yet. Start it once first.")
+    file = file or ui.ask_save(f"Back up the settings and saves of {prefix.name}",
+                               HOME / f"{prefix.name}-backup-{date.today()}.zip")
     part = file + ".part"
     try:
         with ui.busy(), zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
-            for root, dirs, files in os.walk(src):
-                dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
-                for f in sorted(files):
-                    path = os.path.join(root, f)
-                    if os.path.islink(path) or not os.path.isfile(path):
-                        continue
-                    z.write(path, os.path.relpath(path, src))
+            for base, src in parts:
+                if src.is_file():
+                    z.write(src, base)
+                    continue
+                for root, dirs, files in os.walk(src):
+                    dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+                    for f in sorted(files):
+                        path = os.path.join(root, f)
+                        if os.path.islink(path) or not os.path.isfile(path):
+                            continue
+                        rel = Path(os.path.relpath(path, src)).as_posix()
+                        z.write(path, f"{base}/{rel}" if base else rel)
+            # The Proton version and options, without the programs and names, which belong to this prefix
+            options = [f"{k}={v}" for k, v in read_conf(prefix.config) if k not in PER_PREFIX]
+            if options:
+                z.writestr(f"{LAUNCHER_TAG}/config", "\n".join(options) + "\n")
         os.replace(part, file)
     except OSError as e:
         Path(part).unlink(missing_ok=True)
         raise Abort(f"could not write {file}: {e.strerror}") from None
     # In the window the file dialog was enough, the terminal says where it went
     if not ui.gui:
-        ui.info(f"Backed up the saves of {prefix.name} to {file}.")
+        ui.info(f"Backed up {prefix.name} to {file}.")
 
 
 def cmd_restore(ui, name=None, file=None):
-    """Put a backup from cmd_backup back into a prefix. Files in the backup replace the ones in the
-    prefix; files that are not in the backup stay."""
+    """Put a backup from cmd_backup back into a prefix, which can be another one with the same program.
+    Files in the backup replace the ones in the prefix; files that are not in the backup stay. The
+    program's settings go to the program's folder in this prefix, wherever it is installed."""
     prefix = pick(ui, name)
     if prefix.running():
         raise Abort(f"{prefix.name} is running. Stop it first.")
-    file = file or ui.ask_file(f"Restore the saves of {prefix.name}", HOME, ZIP_FILTER)
+    file = file or ui.ask_file(f"Restore the settings and saves of {prefix.name}", HOME, ZIP_FILTER)
     try:
         z = zipfile.ZipFile(file)
     except (OSError, zipfile.BadZipFile):
-        raise Abort(f"not a save backup: {file}") from None
+        raise Abort(f"not a backup: {file}") from None
     with z:
         names = z.namelist()
-        # Only paths inside the user's folder
+        # Only paths inside the places above
         if any(n.startswith("/") or ".." in Path(n).parts for n in names):
-            raise Abort(f"not a save backup: {file}")
-        if not ui.ask_yesno(f"Restore the saves of {prefix.name}? Files in the backup replace the ones in the "
-                            "prefix, others stay."):
+            raise Abort(f"not a backup: {file}")
+        if not ui.ask_yesno(f"Restore the settings and saves of {prefix.name}? Files in the backup replace the "
+                            "ones in the prefix, others stay."):
             raise Cancelled()
-        dest = user_folder(prefix)
-        dest.mkdir(parents=True, exist_ok=True)
-        with ui.busy():
-            z.extractall(dest)
-    if not ui.gui:
-        ui.info(f"Restored the saves of {prefix.name} from {file}.")
+        extra = prefix.get("LAUNCHER_SAVES")
+        root = program_root(prefix)
+        left_out = set()
+        try:
+            with ui.busy():
+                for info in z.infolist():
+                    parts = info.filename.rstrip("/").split("/")
+                    tag, rest = parts[0], parts[1:]
+                    if tag == LAUNCHER_TAG:
+                        if rest == ["config"] and not info.is_dir():
+                            own = [f"{k}={v}" for k, v in read_conf(prefix.config) if k in PER_PREFIX]
+                            options = [line for line in z.read(info).decode("utf-8", "replace").splitlines()
+                                       if line.partition("=")[0] not in PER_PREFIX]
+                            write_lines(prefix.config, own + options)
+                        continue
+                    if tag == PROGRAM_TAG:
+                        # A settings folder goes where the same folder is in this prefix's program: its first
+                        # folder (MyGame of MyGame/Saved) has to be there, unless it is the settings
+                        # folder itself
+                        if not root or not rest or not root.is_dir() or not (
+                                len(rest) == 1 or rest[0].lower() in SETTINGS_DIRS or (root / rest[0]).is_dir()):
+                            left_out.add(f"the program's settings in {rest[0] if rest else 'its folder'}, as the "
+                                         f"program is not found in {prefix.name}")
+                            continue
+                        dest = root.joinpath(*rest)
+                    elif tag == EXTRA_TAG:
+                        if not extra:
+                            left_out.add("the extra backup folder, as this prefix has none set in Settings")
+                            continue
+                        dest = Path(extra).joinpath(*rest)
+                    elif tag == PROGRAMDATA_TAG:
+                        dest = (prefix.wine / "drive_c/ProgramData").joinpath(*rest)
+                    elif tag == REGISTRY_TAG:
+                        dest = prefix.wine.joinpath(*rest)
+                    else:
+                        dest = user_folder(prefix).joinpath(*parts)
+                    if info.is_dir():
+                        dest.mkdir(parents=True, exist_ok=True)
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(info) as src, open(dest, "wb") as out:
+                        shutil.copyfileobj(src, out)
+        except OSError as e:
+            raise Abort(f"could not write {e.filename}: {e.strerror}") from None
+    if left_out:
+        ui.info(f"Restored {prefix.name}, but left out " + "; ".join(sorted(left_out)) + ".")
+    elif not ui.gui:
+        ui.info(f"Restored {prefix.name} from {file}.")
 
 
 def other_user_folder(folder):
@@ -2510,6 +2969,8 @@ USAGE = f"""Usage: {APP} <command>
   run [prefix] [args]       start the prefix's main program
   run <prefix> --log        the same with logs (umu and Proton), shown when it ends
   settings [prefix]         all settings of a prefix in one window
+  winetricks [prefix] [verbs]
+                            install winetricks verbs in a prefix, such as vcrun2022 (Visual C++)
   shortcuts [prefix]        choose which of the prefix's shortcuts are in the start menu
   rename-shortcut <prefix> [exe]
                             give one start menu entry a new name: the main one, or exe's
@@ -2520,7 +2981,7 @@ USAGE = f"""Usage: {APP} <command>
   running                   list the prefixes that are running
   stop [prefix]             close everything that runs in a prefix
   log [prefix]              show the logs of the last run with --log
-  backup [prefix] [file]    save the prefix's Windows user folder, with the saves, to a zip file
+  backup [prefix] [file]    save the prefix's settings and saves (not the program) to a zip file
   restore [prefix] [file]   put a backup back into the prefix
   import-saves [prefix] [folder]
                             copy the saves of a prefix made elsewhere (Heroic, Steam, Wine) here
@@ -2556,6 +3017,7 @@ def main(argv):
         "add-in": lambda: cmd_add_in(ui, arg(0), arg(1)),
         "run": lambda: cmd_run(ui, arg(0), args[1:]),
         "settings": lambda: cmd_settings(ui, arg(0)),
+        "winetricks": lambda: cmd_winetricks(ui, arg(0), args[1:]),
         "shortcuts": lambda: cmd_shortcuts(ui, arg(0)),
         "remove": lambda: cmd_remove(ui, arg(0)),
         "reset": lambda: cmd_reset(ui, arg(0)),
