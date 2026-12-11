@@ -612,12 +612,14 @@ in
                               description = "Port number or service name (e.g. 22 or \"ssh\")";
                             };
                             protocol = mkOption {
-                              type = types.enum [
-                                "tcp"
-                                "udp"
-                              ];
-                              default = "tcp";
-                              description = "Protocol";
+                              type = types.nullOr (
+                                types.enum [
+                                  "tcp"
+                                  "udp"
+                                ]
+                              );
+                              default = null;
+                              description = "Protocol. null opens both tcp and udp";
                             };
                             interfaces = mkOption {
                               type = types.listOf (types.strMatching "[A-Za-z0-9_.:-]{1,15}");
@@ -1118,8 +1120,9 @@ in
                               else
                                 "iifname { ${concatMapStringsSep ", " (i: ''"${i}"'') r.interfaces} } "
                             );
+                            proto = if r.protocol == null then "meta l4proto { tcp, udp } th" else r.protocol;
                           in
-                          "\n\t\t${iface}${r.protocol} dport ${toString r.port} accept"
+                          "\n\t\t${iface}${proto} dport ${toString r.port} accept"
                         ) instanceCfg.firewall.openPorts;
                         extraInputRules =
                           if instanceCfg.firewall.extraInputRules != "" then

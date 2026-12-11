@@ -209,7 +209,7 @@ Things to know:
 | `services.eznetns.instances.<name>.configFiles.<file>.user` | str | root | File owner |
 | `services.eznetns.instances.<name>.configFiles.<file>.group` | str | root | File group |
 | `services.eznetns.instances.<name>.firewall.enable` | bool | true | Enable nftables firewall |
-| `services.eznetns.instances.<name>.firewall.openPorts` | list of submodule | `[]` | Ports to open in the netns. Each has `port` (number or service name), `protocol` (`tcp` or `udp`, default `tcp`) and `interfaces` (default: all) |
+| `services.eznetns.instances.<name>.firewall.openPorts` | list of submodule | `[]` | Ports to open in the netns. Each has `port` (number or service name), `protocol` (`tcp`, `udp`, or `null` for both; default `null`) and `interfaces` (default: all) |
 | `services.eznetns.instances.<name>.firewall.extraInputRules` | str | "" | Extra rules for input chain |
 | `services.eznetns.instances.<name>.firewall.extraForwardRules` | str | "" | Extra rules for forward chain |
 | `services.eznetns.netnsService."<service>.service"` | str | required | eznetns instance name |
