@@ -290,6 +290,13 @@ generated profile that denies everything by default.
   `--signal-all` and `signalAll` are refused. Listing processes (`ps`,
   `pkill`) still fails; `kill PID` works, the PID from `lsof -iTCP:PORT`.
   Not yet tried.
+- **`--gui`** (profile option `gui = true`, macOS only, off by default): opens
+  LaunchServices, the window server and IOKit, so GUI programs and headless
+  Chromium-based browsers (Helium, Chrome) can start. Without it Helium
+  aborts in `TransformProcessType` (found 2026-12-18). **Price**: the cage can
+  start any app as you, outside it (`open -a`), so a prompt injection can
+  escape. Use `--no-sandbox` for Chromium (a sandbox can't nest). The list of
+  services is a first guess; not yet tested. Not on Linux yet.
 - **Terminals**: a program in the cage can open its own pseudo-terminals
   (`/dev/ptmx`), for a shell, `expect` or a terminal server such as eznix's.
   Without that rule `openpty()` failed with "out of pty devices" (found

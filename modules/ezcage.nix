@@ -127,6 +127,15 @@ let
           can then stop anything you run.
         '';
       };
+      gui = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          macOS only. Let the cage run GUI programs and headless
+          Chromium-based browsers (LaunchServices, window server, IOKit). The
+          cage can then also start any app as you, outside it, with `open`.
+        '';
+      };
       workDir = mkOption {
         type = types.nullOr types.str;
         default = null;
@@ -185,6 +194,7 @@ let
     ++ optional p.sshAgent "--ssh-agent"
     ++ optional p.git "--git"
     ++ optional p.signalAll "--signal-all"
+    ++ optional p.gui "--gui"
     ++ optionals (p.workDir != null) [
       "--workdir"
       p.workDir
@@ -263,8 +273,8 @@ in
         )
         ++ optionals isNixOS (
           map (name: {
-            assertion = !cfg.profiles.${name}.signalAll;
-            message = "programs.ezcage.profiles.${name}: signalAll is only supported on macOS, since the cage runs as another user there.";
+            assertion = !cfg.profiles.${name}.signalAll && !cfg.profiles.${name}.gui;
+            message = "programs.ezcage.profiles.${name}: signalAll is only supported on macOS, since the cage runs as another user there, and gui only on macOS for now.";
           }) (attrNames cfg.profiles)
         );
 

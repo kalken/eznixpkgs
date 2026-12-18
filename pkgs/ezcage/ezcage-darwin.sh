@@ -34,6 +34,10 @@ Usage: ezcage [options] [-- COMMAND [ARGS]...]   (no command: your shell, $SHELL
   --signal-all      let the cage signal any process of yours, also one it did not
                     start (kill a server started outside it). It can then stop
                     anything you run. Default: only itself and what runs in it
+  --gui             let the cage run GUI programs, also headless Chromium-based
+                    browsers (they register with LaunchServices and the window
+                    server). It can then start any app as you, outside the cage
+                    (open -a), so use it only when needed. Default: off
   --claude-token    with --name: ask for a token from `claude setup-token` and
                     keep it in the cage's home, so Claude stays logged in
                     (the cage can't use the Keychain)
@@ -84,7 +88,7 @@ else
   set -- "${pre[@]+"${pre[@]}"}" "$@"
 fi
 
-rw=() ro=() paths=() name="" workdir="" umask="" offline=0 nix="" ssh_agent=0 claude_token=0 git=0 signal_all=0 cmd=()
+rw=() ro=() paths=() name="" workdir="" umask="" offline=0 nix="" ssh_agent=0 claude_token=0 git=0 signal_all=0 gui=0 cmd=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -99,6 +103,7 @@ while [ $# -gt 0 ]; do
     --claude-token) claude_token=1; shift ;;
     --git) git=1; shift ;;
     --signal-all) signal_all=1; shift ;;
+    --gui) gui=1; shift ;;
     --umask) umask="${2:?--umask needs a mask}"; shift 2 ;;
     --path) paths+=("${2:?--path needs a directory}"); shift 2 ;;
     --netns|--user|--group|--main-group) die "$1 is not supported on macOS" ;;
@@ -254,6 +259,23 @@ trap cleanup EXIT
   (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (subpath "/dev/fd"))
 (allow file-ioctl (literal "/dev/tty") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))
 EOF
+  if [ "$gui" = 1 ]; then
+    cat <<'EOF'
+; --gui: LaunchServices, window server and IOKit, so GUI programs and headless
+; Chromium-based browsers can start. Also lets the cage start apps outside it.
+(allow mach-lookup (global-name
+  "com.apple.coreservices.launchservicesd" "com.apple.lsd.mapdb"
+  "com.apple.lsd.modifydb" "com.apple.lsd.open"
+  "com.apple.CoreServices.coreservicesd" "com.apple.coreservices.appleevents"
+  "com.apple.windowserver.active" "com.apple.pasteboard.1"
+  "com.apple.fonts" "com.apple.FontObjectsServer" "com.apple.audio.systemsoundserver"
+  "com.apple.iohideventsystem" "com.apple.distributed_notifications@1v3"
+  "com.apple.system.opendirectoryd.membership"))
+(allow iokit-open)
+(allow file-read* (subpath "/Library/Fonts") (subpath "/Library/Frameworks")
+  (subpath "/Applications") (subpath "/private/var/db/launchd.db"))
+EOF
+  fi
   # Itself and what runs in this cage (a test server it started, a build); with
   # --signal-all any process of yours, also one started outside
   if [ "$signal_all" = 1 ]; then echo '(allow signal)'; else echo '(allow signal (target same-sandbox))'; fi
