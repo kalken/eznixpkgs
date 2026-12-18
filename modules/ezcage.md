@@ -297,6 +297,11 @@ generated profile that denies everything by default.
   start any app as you, outside it (`open -a`), so a prompt injection can
   escape. Use `--no-sandbox` for Chromium (a sandbox can't nest). The list of
   services is a first guess; not yet tested. Not on Linux yet.
+- **Chromium Mach ports**: names ending `.MachPortRendezvousServer.<pid>` may be
+  registered and looked up (without `--gui`), which Chromium-based programs use
+  between their own processes. Without it Playwright's `chrome-headless-shell`
+  fails with `bootstrap_check_in ... Permission denied` (found 2026-12-18).
+  Names only. Untested inside a cage yet.
 - **Terminals**: a program in the cage can open its own pseudo-terminals
   (`/dev/ptmx`), for a shell, `expect` or a terminal server such as eznix's.
   Without that rule `openpty()` failed with "out of pty devices" (found

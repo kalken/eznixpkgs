@@ -245,6 +245,10 @@ trap cleanup EXIT
 ; process under this name. Only the name is opened, no files or network.
 (allow mach-register mach-lookup (global-name-prefix "org.chromium.crashpad.child_port_handshake."))
 
+; Chromium-based programs hand Mach ports between their own processes under a
+; per-process name (<bundle id>.MachPortRendezvousServer.<pid>). Names only.
+(allow mach-register mach-lookup (global-name-regex #"\.MachPortRendezvousServer\.[0-9]+$"))
+
 ; Names and metadata of every path are visible; contents only where allowed
 (allow file-read-metadata)
 (allow file-read* (literal "/")
